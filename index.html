@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Sprite Intelligent Segmenter</title>
+    <link rel="stylesheet" href="/styles/main.css" />
+  </head>
+  <body>
+    <header class="app-header">
+      <div class="header-inner">
+        <span class="header-logo">&#9632;</span>
+        <h1>Sprite Intelligent Segmenter</h1>
+        <span class="header-sub">AI sprite workflow tool</span>
+      </div>
+    </header>
+
+    <main class="app-main">
+      <!-- Drop Zone -->
+      <section id="dropzone" class="dropzone" role="button" tabindex="0" aria-label="Drop image or click to upload">
+        <div class="dropzone-inner">
+          <svg class="dropzone-icon" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <rect x="6" y="10" width="36" height="28" rx="3" stroke="currentColor" stroke-width="2"/>
+            <circle cx="17" cy="20" r="3" fill="currentColor"/>
+            <path d="M6 32 L16 22 L23 30 L30 23 L42 35" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>
+            <path d="M24 6 L24 28 M18 12 L24 6 L30 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <p class="dropzone-label">Drop sprite sheet or sprite here</p>
+          <p class="dropzone-sub">PNG · JPG · WEBP &nbsp;|&nbsp; GPT Image 2 compatible</p>
+          <button class="btn btn-primary" id="browseBtn">Browse file</button>
+        </div>
+        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp" hidden />
+      </section>
+
+      <!-- Processing Controls -->
+      <section class="controls-bar" id="controlsBar" hidden>
+        <div class="control-group">
+          <label for="toleranceSlider">BG Tolerance <span class="ctrl-value" id="toleranceValue">35</span></label>
+          <input type="range" id="toleranceSlider" min="0" max="120" value="35" />
+        </div>
+        <div class="control-group">
+          <label for="mergePxSlider">Merge gap <span class="ctrl-value" id="mergePxValue">4</span>px</label>
+          <input type="range" id="mergePxSlider" min="0" max="40" value="4" />
+        </div>
+        <div class="control-group">
+          <label for="paddingSlider">Padding <span class="ctrl-value" id="paddingValue">2</span>px</label>
+          <input type="range" id="paddingSlider" min="0" max="20" value="2" />
+        </div>
+        <div class="control-group">
+          <label for="edgeTrimSlider">Edge trim <span class="ctrl-value" id="edgeTrimValue">1</span>px</label>
+          <input type="range" id="edgeTrimSlider" min="0" max="4" value="1" />
+        </div>
+        <div class="control-group">
+          <label>Min sprite (side)</label>
+          <div class="scale-btns" id="minSizeBtns">
+            <button class="scale-btn" data-minpx="2">2px</button>
+            <button class="scale-btn" data-minpx="4">4px</button>
+            <button class="scale-btn active" data-minpx="8">8px</button>
+            <button class="scale-btn" data-minpx="16">16px</button>
+            <button class="scale-btn" data-minpx="32">32px</button>
+            <button class="scale-btn" data-minpx="64">64px</button>
+          </div>
+        </div>
+        <div class="control-group">
+          <label for="scaleSelect">Output scale</label>
+          <select id="scaleSelect" class="scale-select">
+            <optgroup label="Scale down — AI → pixel art">
+              <option value="0.0078125">÷128 &nbsp;8px from 1024</option>
+              <option value="0.015625">÷64 &nbsp;&nbsp;16px from 1024</option>
+              <option value="0.03125">÷32 &nbsp;&nbsp;32px from 1024</option>
+              <option value="0.0625">÷16 &nbsp;&nbsp;64px from 1024</option>
+              <option value="0.125">÷8 &nbsp;&nbsp;&nbsp;128px from 1024</option>
+              <option value="0.25">÷4 &nbsp;&nbsp;&nbsp;¼×</option>
+              <option value="0.5">÷2 &nbsp;&nbsp;&nbsp;½×</option>
+            </optgroup>
+            <optgroup label="Keep / scale up">
+              <option value="1" selected>1× — original size</option>
+              <option value="2">2×</option>
+              <option value="3">3×</option>
+              <option value="4">4×</option>
+              <option value="5">5×</option>
+              <option value="6">6×</option>
+            </optgroup>
+          </select>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="reprocessBtn">↺ Reprocess</button>
+        <button class="btn btn-ghost btn-sm" id="newImageBtn">✕ New image</button>
+      </section>
+
+      <!-- Processing Spinner -->
+      <div class="processing-overlay" id="processingOverlay" hidden>
+        <div class="spinner"></div>
+        <p id="processingStatus">Processing…</p>
+      </div>
+
+      <!-- Preview + Results -->
+      <div class="workspace" id="workspace" hidden>
+        <!-- Original image preview with bounding boxes -->
+        <section class="preview-panel">
+          <h2 class="panel-title">Source image <span class="dim" id="imageDims"></span></h2>
+          <div class="canvas-wrap">
+            <canvas id="previewCanvas"></canvas>
+          </div>
+        </section>
+
+        <!-- Sprite results -->
+        <section class="results-panel">
+          <div class="results-header">
+            <h2 class="panel-title">Detected sprites <span class="badge" id="spriteCount">0</span></h2>
+            <div class="results-actions">
+              <div class="selection-row">
+                <button class="btn btn-ghost btn-sm" id="selectAllBtn">Select all</button>
+                <button class="btn btn-ghost btn-sm" id="selectNoneBtn">None</button>
+                <span class="selection-label" id="selectionLabel"></span>
+              </div>
+              <div class="prefix-row">
+                <label for="prefixInput" class="prefix-label">Prefix</label>
+                <input type="text" id="prefixInput" class="prefix-input" placeholder="e.g. hero_walk" maxlength="40" />
+                <button class="btn btn-ghost btn-sm" id="applyPrefixBtn">Apply</button>
+              </div>
+              <button class="btn btn-primary" id="exportBtn">⬇ Export ZIP</button>
+            </div>
+          </div>
+          <div class="sprite-grid" id="spriteGrid"></div>
+          <p class="empty-hint" id="emptyHint" hidden>No sprites detected. Try lowering BG Tolerance or Merge gap.</p>
+        </section>
+      </div>
+
+      <!-- Error message -->
+      <div class="error-banner" id="errorBanner" hidden>
+        <span id="errorText"></span>
+        <button class="btn btn-ghost btn-sm" id="errorDismiss">Dismiss</button>
+      </div>
+    </main>
+
+    <script type="module" src="/src/main.ts"></script>
+
+    <!-- Sprite lightbox -->
+    <div class="lightbox" id="lightbox" hidden role="dialog" aria-modal="true" aria-label="Sprite close-up viewer">
+      <div class="lightbox-backdrop" id="lightboxBackdrop"></div>
+      <div class="lightbox-content">
+        <div class="lightbox-header">
+          <span class="lightbox-name" id="lightboxName"></span>
+          <span class="lightbox-dims" id="lightboxDims"></span>
+          <button class="btn btn-ghost btn-sm" id="lightboxClose">✕ Close</button>
+        </div>
+        <div class="lightbox-body">
+          <canvas id="lightboxCanvas"></canvas>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
