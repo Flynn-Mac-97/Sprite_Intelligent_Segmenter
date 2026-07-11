@@ -35,6 +35,14 @@
       <!-- Processing Controls -->
       <section class="controls-bar" id="controlsBar" hidden>
         <div class="control-group">
+          <label>Mode</label>
+          <button class="btn btn-ghost btn-sm toggle-btn" id="squareCropToggle" title="Slice as 1:1 squares, keep original background">&#9633; Square crop</button>
+        </div>
+        <div class="control-group">
+          <label>Chroma key</label>
+          <button class="btn btn-ghost btn-sm toggle-btn active" id="enclosedBgToggle" aria-pressed="true" title="Also remove background-coloured regions enclosed inside sprites">Remove holes</button>
+        </div>
+        <div class="control-group">
           <label for="toleranceSlider">BG Tolerance <span class="ctrl-value" id="toleranceValue">35</span></label>
           <input type="range" id="toleranceSlider" min="0" max="120" value="35" />
         </div>
@@ -51,6 +59,10 @@
           <input type="range" id="edgeTrimSlider" min="0" max="4" value="1" />
         </div>
         <div class="control-group">
+          <label for="innerStrokeSlider">Inner stroke <span class="ctrl-value" id="innerStrokeValue">40</span>%</label>
+          <input type="range" id="innerStrokeSlider" min="0" max="100" step="5" value="40" />
+        </div>
+        <div class="control-group">
           <label>Min sprite (side)</label>
           <div class="scale-btns" id="minSizeBtns">
             <button class="scale-btn" data-minpx="2">2px</button>
@@ -64,6 +76,7 @@
         <div class="control-group">
           <label for="scaleSelect">Output scale</label>
           <select id="scaleSelect" class="scale-select">
+            <option value="auto">Auto - detect pixel blocks</option>
             <optgroup label="Scale down — AI → pixel art">
               <option value="0.0078125">÷128 &nbsp;8px from 1024</option>
               <option value="0.015625">÷64 &nbsp;&nbsp;16px from 1024</option>
@@ -97,7 +110,15 @@
       <div class="workspace" id="workspace" hidden>
         <!-- Original image preview with bounding boxes -->
         <section class="preview-panel">
-          <h2 class="panel-title">Source image <span class="dim" id="imageDims"></span></h2>
+          <div class="preview-header">
+            <h2 class="panel-title">Processed preview <span class="dim" id="imageDims"></span></h2>
+            <label class="prefix-label" for="previewBackgroundSelect">Background</label>
+            <select id="previewBackgroundSelect" class="scale-select">
+              <option value="checker" selected>Checker</option>
+              <option value="white">White</option>
+              <option value="black">Black</option>
+            </select>
+          </div>
           <div class="canvas-wrap">
             <canvas id="previewCanvas"></canvas>
           </div>
@@ -121,6 +142,72 @@
               <button class="btn btn-primary" id="exportBtn">⬇ Export ZIP</button>
             </div>
           </div>
+          <div class="regen-panel" id="regenPanel">
+            <div class="regen-unavailable" id="regenUnavailable" role="status" title="Image regeneration requires a server function and is disabled on GitHub Pages." hidden>
+              &#128274; Regeneration is disabled on GitHub Pages
+            </div>
+            <div class="regen-row">
+              <label class="prefix-label" for="styleRefInput">Style refs</label>
+              <button class="btn btn-ghost btn-sm" id="styleRefBtn">Add images</button>
+              <input type="file" id="styleRefInput" accept="image/png,image/jpeg,image/webp" multiple hidden />
+              <span class="selection-label" id="styleRefCount">0 refs</span>
+              <label class="prefix-label" for="regenIntentSelect">Intent</label>
+              <select id="regenIntentSelect" class="scale-select regen-intent">
+                <option value="enhance">Enhance faithfully</option>
+                <option value="polish">Polish strongly</option>
+                <option value="variant">Regenerate variant</option>
+                <option value="custom">+ New custom template</option>
+              </select>
+              <label class="prefix-label" for="regenCountSelect">Count</label>
+              <select id="regenCountSelect" class="scale-select regen-count">
+                <option value="1" selected>1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+              </select>
+            </div>
+            <div class="regen-row regen-row--wide">
+              <label class="prefix-label" for="customNotesInput">Notes</label>
+              <input type="text" id="customNotesInput" class="regen-notes" placeholder="Optional style or constraint notes" maxlength="180" />
+              <button class="btn btn-ghost btn-sm" id="copyPromptBtn">Copy prompt</button>
+              <button class="btn btn-ghost btn-sm" id="downloadContextBtn">Download context</button>
+            </div>
+            <div class="regen-row regen-row--wide">
+              <label class="prefix-label" for="apiKeyInput">OpenAI key</label>
+              <input type="password" id="apiKeyInput" class="api-key-input" placeholder="sk-..." autocomplete="off" />
+              <button class="btn btn-ghost btn-sm" id="saveApiKeyBtn">Save key</button>
+              <span class="selection-label" id="apiKeyStatus"></span>
+            </div>
+            <div class="regen-row regen-row--wide">
+              <label class="prefix-label" for="regenModelInput">Model</label>
+              <input type="text" id="regenModelInput" class="regen-model" value="gpt-image-2" />
+              <label class="prefix-label" for="regenSizeSelect">Size</label>
+              <select id="regenSizeSelect" class="scale-select regen-size">
+                <option value="1024x1024" selected>1024 square</option>
+                <option value="1536x1024">1536 x 1024</option>
+                <option value="1024x1536">1024 x 1536</option>
+                <option value="auto">Auto</option>
+              </select>
+              <label class="prefix-label" for="regenQualitySelect">Quality</label>
+              <select id="regenQualitySelect" class="scale-select regen-quality">
+                <option value="auto" selected>Auto</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+              <button class="btn btn-primary btn-sm" id="regenerateBtn">Generate selected</button>
+              <span class="selection-label regen-status" id="regenStatus"></span>
+            </div>
+            <div class="style-ref-strip" id="styleRefStrip" hidden></div>
+            <div class="prompt-template-editor" id="promptTemplateEditor" hidden>
+              <label class="prefix-label" for="promptTemplateName">Template name</label>
+              <input type="text" id="promptTemplateName" class="regen-notes" placeholder="e.g. Clean 16-bit item" maxlength="60" />
+              <button class="btn btn-ghost btn-sm" id="savePromptTemplateBtn">Save template</button>
+              <button class="btn btn-danger btn-sm" id="deletePromptTemplateBtn" hidden>Delete</button>
+              <span class="selection-label" id="promptTemplateStatus"></span>
+            </div>
+            <textarea id="promptPreview" class="prompt-preview" readonly rows="5"></textarea>
+          </div>
           <div class="sprite-grid" id="spriteGrid"></div>
           <p class="empty-hint" id="emptyHint" hidden>No sprites detected. Try lowering BG Tolerance or Merge gap.</p>
         </section>
@@ -142,9 +229,14 @@
         <div class="lightbox-header">
           <span class="lightbox-name" id="lightboxName"></span>
           <span class="lightbox-dims" id="lightboxDims"></span>
+          <button class="btn btn-ghost btn-sm" id="altPrevBtn">‹ Alt</button>
+          <span class="lightbox-dims" id="altLabel"></span>
+          <button class="btn btn-ghost btn-sm" id="altNextBtn">Alt ›</button>
+          <button class="btn btn-ghost btn-sm" id="importAltBtn">Import alt</button>
+          <input type="file" id="importAltInput" accept="image/png,image/jpeg,image/webp" hidden />
           <button class="btn btn-ghost btn-sm" id="lightboxClose">✕ Close</button>
         </div>
-        <div class="lightbox-body">
+        <div class="lightbox-body" id="lightboxBody" data-preview-bg="checker">
           <canvas id="lightboxCanvas"></canvas>
         </div>
       </div>

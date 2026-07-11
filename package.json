@@ -3,8 +3,15 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node --use-env-proxy server/dev-server.mjs",
+    "dev:vite": "vite",
+    "dev:local": "node --use-env-proxy server/dev-server.mjs",
+    "dev:api": "node --use-env-proxy server/openrouter-server.mjs",
+    "preview:local": "node --use-env-proxy server/preview-server.mjs",
+    "test:bg": "node server/bg-remover-test.mjs",
+    "test:scale": "node server/scaler-test.mjs",
     "build": "tsc && vite build",
+    "build:pages": "tsc && vite build --base=/Sprite_Intelligent_Segmenter/",
     "preview": "vite preview"
   },
   "dependencies": {
