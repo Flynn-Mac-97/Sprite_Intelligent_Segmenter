@@ -344,6 +344,20 @@ describe('cropPixels', () => {
     expect(rgbAt(crop, 1, 1)).toEqual([200, 100, 50]);
     expect(alphaAt(crop, 3, 3)).toBe(0); // outside the source
   });
+
+  it('offsets the copy correctly when the rect starts before the origin', () => {
+    // The row-wise copy has to shift the destination by the clipped amount;
+    // a per-pixel loop got this for free, memcpy does not.
+    const image = makeImage(8, 8, [10, 20, 30, 255]);
+    setPixel(image, 0, 0, [200, 100, 50, 255]);
+
+    const crop = cropPixels(image, -2, -3, 6, 6);
+
+    expect(alphaAt(crop, 0, 0)).toBe(0); // left of, and above, the source
+    expect(alphaAt(crop, 1, 2)).toBe(0);
+    expect(rgbAt(crop, 2, 3)).toEqual([200, 100, 50]); // source (0,0)
+    expect(rgbAt(crop, 3, 4)).toEqual([10, 20, 30]); // source (1,1)
+  });
 });
 
 describe('squareCropPixels', () => {
