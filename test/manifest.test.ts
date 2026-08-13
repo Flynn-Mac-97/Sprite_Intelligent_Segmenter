@@ -27,6 +27,7 @@ import {
 } from '../src/core/manifest/build';
 import { validateManifest } from '../src/core/manifest/schema';
 import { exportArchive } from '../src/core/export/zip';
+import { isCancelled } from '../src/core/imageOps';
 import {
   DEFAULT_OPTIONS,
   type SpriteAlternative,
@@ -835,6 +836,106 @@ describe('exportArchive', () => {
     const sprites = duplicateNameSprites();
     const manifest = await buildFrom(sprites);
     await expect(exportArchive({ sprites, manifest, scale: 2 })).rejects.toThrow(/planned at scale 1/);
+  });
+
+  it('reports one progress unit per sprite, then ramps through compression to the total', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+    const ticks: Array<[number, number]> = [];
+
+    await exportArchive({
+      sprites,
+      manifest,
+      scale: 1,
+      onProgress: (done, total) => ticks.push([done, total]),
+    });
+
+    const total = sprites.length + 1;
+    expect(ticks.every(([, t]) => t === total)).toBe(true);
+    // The first n ticks are the sprite loop, one per sprite, in order. (Later
+    // ticks cannot be told apart by value alone: compression opens at 0%, which
+    // lands on the same `done` as the final sprite.)
+    expect(ticks.slice(0, sprites.length).map(([done]) => done)).toEqual([1, 2]);
+    // Never goes backwards, never overshoots, and lands exactly on the total.
+    for (let i = 1; i < ticks.length; i++) {
+      expect(ticks[i]![0]).toBeGreaterThanOrEqual(ticks[i - 1]![0]);
+      expect(ticks[i]![0]).toBeLessThanOrEqual(total);
+    }
+    expect(ticks.at(-1)).toEqual([total, total]);
+    // Compression reported too, not just the sprite loop.
+    expect(ticks.length).toBeGreaterThan(sprites.length + 1);
+  });
+
+  it('hands the event loop a turn between sprites so the tab keeps breathing', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+
+    // A macrotask queued before the export can only run if the loop yields.
+    let timerRan = false;
+    setTimeout(() => {
+      timerRan = true;
+    }, 0);
+
+    const seen: boolean[] = [];
+    await exportArchive({
+      sprites,
+      manifest,
+      scale: 1,
+      sliceMs: 0,
+      onProgress: () => {
+        // The first n ticks are the sprite loop.
+        if (seen.length < sprites.length) seen.push(timerRan);
+      },
+    });
+
+    expect(seen).toHaveLength(sprites.length);
+    expect(seen.at(-1)).toBe(true);
+  });
+
+  it('stops on a cancel and produces nothing', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+
+    const signal = { cancelled: true };
+    await expect(exportArchive({ sprites, manifest, scale: 1, signal })).rejects.toSatisfy(isCancelled);
+  });
+
+  it('stops mid-loop when the signal flips, without writing the rest', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+
+    const signal = { cancelled: false };
+    const ticks: number[] = [];
+    const promise = exportArchive({
+      sprites,
+      manifest,
+      scale: 1,
+      signal,
+      sliceMs: 0,
+      onProgress: (done) => {
+        ticks.push(done);
+        // Cancel the moment the first sprite is on disk.
+        signal.cancelled = true;
+      },
+    });
+
+    await expect(promise).rejects.toSatisfy(isCancelled);
+    // It stopped at the check before sprite two rather than finishing the loop.
+    expect(ticks).toEqual([1]);
+  });
+
+  it('stamps every entry with the fixed archive date and no directory records', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+    const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 1 }));
+
+    const entries = Object.values(zip.files);
+    expect(entries).toHaveLength(4);
+    // A directory record would carry `new Date()` and break byte-reproducibility
+    // for two exports more than one DOS tick apart.
+    expect(entries.filter((entry) => entry.dir)).toEqual([]);
+    expect(new Set(entries.map((entry) => entry.date.getTime())).size).toBe(1);
+    expect(first(entries).date.getFullYear()).toBeLessThan(2000);
   });
 
   it('passes the reference adapter — the real export, not a hand-built fixture', async () => {

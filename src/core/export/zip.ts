@@ -24,7 +24,15 @@
 
 import JSZip from 'jszip';
 import type { SpriteAlternative, SpriteData } from '../contracts';
-import { cropPixels, type PixelBuffer } from '../imageOps';
+import {
+  CancelledError,
+  DEFAULT_SLICE_MS,
+  cropPixels,
+  nowMs,
+  yieldToHost,
+  type CancelSignal,
+  type PixelBuffer,
+} from '../imageOps';
 import {
   DEFAULT_ALPHA_THRESHOLD,
   activeAlternative,
@@ -47,10 +55,27 @@ export const MANIFEST_ENTRY = 'manifest.json';
 
 /**
  * Fixed entry timestamp. ZIP records embed a modification time, so without this
- * two exports of the same sprites would differ byte for byte. 1980-01-01 is the
- * earliest date the ZIP format can represent.
+ * two exports of the same sprites would differ byte for byte.
+ *
+ * Midday on 1980-01-02 rather than the stroke of the 1980-01-01 DOS epoch: ZIP
+ * stores local wall-clock time, so an instant right on the epoch falls *before*
+ * it in any negative UTC offset and cannot be represented. Half a day of slack
+ * covers every real timezone.
  */
-const ARCHIVE_DATE = new Date(Date.UTC(1980, 0, 1, 0, 0, 0));
+const ARCHIVE_DATE = new Date(Date.UTC(1980, 0, 2, 12, 0, 0));
+
+/**
+ * Entry options for every file written.
+ *
+ * `createFolders: false` matters more than it looks: given `sprites/x.png`
+ * JSZip helpfully adds a `sprites/` directory entry stamped with `new Date()`,
+ * and that entry goes into the archive. Two exports of identical input more
+ * than one DOS tick (2 s) apart would then differ byte for byte — invisible to
+ * a determinism test that exports twice in the same millisecond, and fatal to
+ * the reproducibility the manifest tests assert. Directory entries are optional
+ * in ZIP; every extractor creates missing parents on its own.
+ */
+const ENTRY_OPTIONS = { date: ARCHIVE_DATE, createFolders: false } as const;
 
 export interface ExportArchiveInput {
   /**
@@ -72,6 +97,23 @@ export interface ExportArchiveInput {
    * to run rather than write mismatched pixels.
    */
   alphaThreshold?: number;
+  /**
+   * Cooperative cancel. Checked before each sprite and around compression; when
+   * it flips the call rejects with `CancelledError` and no Blob is produced.
+   */
+  signal?: CancelSignal;
+  /**
+   * Progress in work units. `total` is `sprites.length + 1`: one unit per
+   * sprite written, plus a final unit covering the atlas encode and the
+   * archive's DEFLATE pass, during which `done` advances fractionally from
+   * JSZip's own metadata. `done` never decreases and always reaches `total`.
+   */
+  onProgress?: (done: number, total: number) => void;
+  /**
+   * Milliseconds of work between yields to the host. Defaults to the pipeline's
+   * `DEFAULT_SLICE_MS`; 0 yields after every sprite. Tests use this.
+   */
+  sliceMs?: number;
 }
 
 export interface ExportPlanEntry {
@@ -114,10 +156,21 @@ export async function resolveExportPlan(
  * Every sprite is written at the path its manifest frame declares, and blitted
  * into the atlas at the rectangle its frame declares, so an importer can
  * resolve either without guessing at a naming or packing rule.
+ *
+ * Cancellable and observable (TARGET.md outcome 2). The per-sprite loop checks
+ * the signal before each sprite, reports one progress unit after each, and
+ * hands the event loop a turn once its time slice is spent — the same shape as
+ * `imageOps.runInBands`, written out longhand here because each step awaits and
+ * `runInBands` takes a synchronous one. Compression itself cannot be
+ * interrupted (JSZip offers no abort), so it is bracketed instead: cancelled
+ * before it starts it never runs, and cancelled during it the bytes are thrown
+ * away rather than handed back. Either way no Blob reaches the caller, which is
+ * what Cancel means to the person who pressed it.
  */
 export async function exportArchive(input: ExportArchiveInput): Promise<Blob> {
-  const { sprites, manifest } = input;
+  const { sprites, manifest, signal, onProgress } = input;
   const threshold = input.alphaThreshold ?? DEFAULT_ALPHA_THRESHOLD;
+  const sliceMs = input.sliceMs ?? DEFAULT_SLICE_MS;
 
   // Validate before a single pixel is encoded. Putting this here rather than in
   // the caller means an invalid manifest cannot reach a user's disk by way of a
@@ -125,12 +178,19 @@ export async function exportArchive(input: ExportArchiveInput): Promise<Blob> {
   assertValidManifest(manifest);
   assertScalePolicy(manifest, input.scale);
 
+  // One unit per sprite, plus one for packaging: atlas encode and DEFLATE.
+  const total = sprites.length + 1;
+  const report = monotonicProgress(total, onProgress);
+
   const zip = new JSZip();
   const frames = matchFrames(sprites, manifest.frames);
   const atlas = createCanvas(manifest.atlas.width, manifest.atlas.height);
   const atlasContext = context2d(atlas);
+  let sliceStart = nowMs();
 
   for (let index = 0; index < sprites.length; index++) {
+    throwIfExportCancelled(signal);
+
     const sprite = sprites[index];
     const frame = frames[index];
     if (!sprite || !frame) {
@@ -144,22 +204,71 @@ export async function exportArchive(input: ExportArchiveInput): Promise<Blob> {
     if (!canvas) throw new Error(`Sprite "${sprite.name}" has no pixels to export.`);
 
     const output = renderFrame(canvas, frame, threshold, sprite.name);
-    zip.file(frame.file, await canvasToPngBytes(output), { date: ARCHIVE_DATE });
+    zip.file(frame.file, await canvasToPngBytes(output), ENTRY_OPTIONS);
     atlasContext.drawImage(output, frame.frame.x, frame.frame.y, frame.frame.width, frame.frame.height);
+
+    report(index + 1);
+    if (nowMs() - sliceStart >= sliceMs) {
+      await yieldToHost();
+      sliceStart = nowMs();
+    }
   }
 
-  zip.file(manifest.atlas.file, await canvasToPngBytes(atlas), { date: ARCHIVE_DATE });
-  zip.file(MANIFEST_ENTRY, serialiseManifest(manifest), { date: ARCHIVE_DATE });
+  throwIfExportCancelled(signal);
+  zip.file(manifest.atlas.file, await canvasToPngBytes(atlas), ENTRY_OPTIONS);
+  zip.file(MANIFEST_ENTRY, serialiseManifest(manifest), ENTRY_OPTIONS);
 
+  throwIfExportCancelled(signal);
   // Bytes in, bytes out. JSZip's Blob paths lean on `FileReader`, which the
   // browser has and node does not; going through an ArrayBuffer keeps the one
   // export routine runnable under test as well as in the page.
-  const archive = await zip.generateAsync({
-    type: 'arraybuffer',
-    compression: 'DEFLATE',
-    compressionOptions: { level: 6 },
-  });
+  const archive = await zip.generateAsync(
+    {
+      type: 'arraybuffer',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    },
+    // JSZip reports 0–100 across the whole archive; fold it into the last unit.
+    (metadata) => report(sprites.length + clampRatio(metadata.percent / 100)),
+  );
+
+  // A cancel that arrived mid-DEFLATE could not stop the work, but it can still
+  // stop the download.
+  throwIfExportCancelled(signal);
+  report(total);
   return new Blob([archive], { type: 'application/zip' });
+}
+
+/**
+ * Named apart from `imageOps.throwIfCancelled`, which takes a whole
+ * `PassContext`: this one works off a bare signal and carries an export-shaped
+ * message, so the status bar can say what was stopped.
+ */
+function throwIfExportCancelled(signal: CancelSignal | undefined): void {
+  if (signal?.cancelled) throw new CancelledError('Export cancelled');
+}
+
+function clampRatio(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+/**
+ * Wraps the caller's callback so `done` can never go backwards and never
+ * overshoots `total`. JSZip's percentages are monotonic in practice; a progress
+ * bar that jitters because they were not is not worth the risk.
+ */
+function monotonicProgress(
+  total: number,
+  onProgress: ((done: number, total: number) => void) | undefined,
+): (done: number) => void {
+  if (!onProgress) return () => {};
+  let high = 0;
+  return (done: number) => {
+    const next = Math.min(total, Math.max(high, done));
+    high = next;
+    onProgress(next, total);
+  };
 }
 
 /**
