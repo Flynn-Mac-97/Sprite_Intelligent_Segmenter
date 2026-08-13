@@ -1,0 +1,523 @@
+/**
+ * Pipeline tests — node environment, no DOM.
+ *
+ * The processors take structural `{data, width, height}` buffers precisely so
+ * they can be driven headless; `ImageData` never exists here. These mirror the
+ * assertions in `server/bg-remover-test.mjs` and `server/scaler-test.mjs` and
+ * extend them to slicing, cropping and chunk-level cancellation.
+ */
+
+import { describe, expect, it } from 'vitest';
+
+import {
+  type PixelBuffer,
+  CancelledError,
+  cropPixels,
+  isCancelled,
+  runInBands,
+  squareCropPixels,
+} from '../src/core/imageOps';
+import { removeBackground, sampleBackgroundColor } from '../src/core/processors/bgRemover';
+import { isUniformGrid, sliceSprites } from '../src/core/processors/slicer';
+import {
+  detectPixelArtScale,
+  resolveExportScale,
+  scaleNearest,
+} from '../src/core/processors/scaler';
+import { sha256Hex } from '../src/core/hash';
+
+// ── Fixtures ──────────────────────────────────────────────────────────────
+
+type Rgba = [number, number, number, number?];
+
+/** Stand-in for `new ImageData(...)`, which node does not have. */
+function makeImage(width: number, height: number, color: Rgba): PixelBuffer {
+  const data = new Uint8ClampedArray(width * height * 4);
+  for (let i = 0; i < width * height; i++) {
+    data[i * 4] = color[0];
+    data[i * 4 + 1] = color[1];
+    data[i * 4 + 2] = color[2];
+    data[i * 4 + 3] = color[3] ?? 255;
+  }
+  return { data, width, height };
+}
+
+function setPixel(image: PixelBuffer, x: number, y: number, color: Rgba): void {
+  const i = (y * image.width + x) * 4;
+  image.data[i] = color[0];
+  image.data[i + 1] = color[1];
+  image.data[i + 2] = color[2];
+  image.data[i + 3] = color[3] ?? 255;
+}
+
+function fillRect(
+  image: PixelBuffer,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  color: Rgba,
+): void {
+  for (let dy = 0; dy < height; dy++) {
+    for (let dx = 0; dx < width; dx++) setPixel(image, x + dx, y + dy, color);
+  }
+}
+
+function alphaAt(image: PixelBuffer, x: number, y: number): number {
+  return image.data[(y * image.width + x) * 4 + 3] ?? -1;
+}
+
+function rgbAt(image: PixelBuffer, x: number, y: number): [number, number, number] {
+  const i = (y * image.width + x) * 4;
+  return [image.data[i] ?? -1, image.data[i + 1] ?? -1, image.data[i + 2] ?? -1];
+}
+
+/** Green sheet, red square, green hole in the middle of the square. */
+function makeRing(): PixelBuffer {
+  const image = makeImage(13, 13, [0, 255, 0, 255]);
+  for (let y = 3; y <= 9; y++) {
+    for (let x = 3; x <= 9; x++) setPixel(image, x, y, [220, 30, 40, 255]);
+  }
+  for (let y = 5; y <= 7; y++) {
+    for (let x = 5; x <= 7; x++) setPixel(image, x, y, [0, 255, 0, 255]);
+  }
+  return image;
+}
+
+const NO_TRIM = { edgeTrim: 0, innerStroke: 0 } as const;
+
+// ── Background removal ────────────────────────────────────────────────────
+
+describe('sampleBackgroundColor', () => {
+  it('takes the median of the four corner patches', async () => {
+    const image = makeImage(40, 40, [10, 20, 30, 255]);
+    fillRect(image, 8, 8, 24, 24, [200, 100, 50, 255]);
+    expect(sampleBackgroundColor(image)).toEqual({ r: 10, g: 20, b: 30 });
+  });
+
+  it('samples real pixels on images smaller than the corner patch', () => {
+    // The legacy version indexed outside the buffer here and reported white.
+    const image = makeImage(1, 1, [12, 34, 56, 255]);
+    expect(sampleBackgroundColor(image)).toEqual({ r: 12, g: 34, b: 56 });
+  });
+});
+
+describe('removeBackground', () => {
+  it('clears a solid background and keeps the sprite', async () => {
+    const image = makeImage(24, 24, [0, 255, 0, 255]);
+    fillRect(image, 8, 8, 8, 8, [220, 30, 40, 255]);
+
+    const result = await removeBackground(image, { tolerance: 30, ...NO_TRIM });
+
+    expect(alphaAt(result, 0, 0)).toBe(0);
+    expect(alphaAt(result, 23, 23)).toBe(0);
+    expect(alphaAt(result, 12, 12)).toBe(255);
+  });
+
+  it('relaxes tolerance for near-white JPEG-ish backgrounds', async () => {
+    const image = makeImage(32, 32, [250, 250, 250, 255]);
+    // Compression-style noise the caller's tolerance of 5 could never absorb.
+    for (let y = 0; y < 32; y++) {
+      for (let x = 0; x < 32; x++) {
+        const jitter = ((x * 7 + y * 13) % 7) - 3;
+        setPixel(image, x, y, [250 + jitter, 249 + jitter, 251 + jitter, 255]);
+      }
+    }
+    fillRect(image, 12, 12, 8, 8, [200, 40, 40, 255]);
+
+    const result = await removeBackground(image, { tolerance: 5, ...NO_TRIM });
+
+    expect(alphaAt(result, 0, 0)).toBe(0);
+    expect(alphaAt(result, 31, 5)).toBe(0);
+    expect(alphaAt(result, 15, 15)).toBe(255);
+  });
+
+  it('leaves pre-cut images untouched', async () => {
+    const image = makeRing();
+    for (let y = 0; y < 2; y++) {
+      for (let x = 0; x < 13; x++) setPixel(image, x, y, [0, 0, 0, 0]);
+    }
+
+    const result = await removeBackground(image, { tolerance: 8, ...NO_TRIM });
+
+    expect(alphaAt(result, 6, 6)).toBe(255);
+    expect(result.data).not.toBe(image.data);
+  });
+
+  it('removes enclosed background', async () => {
+    const result = await removeBackground(makeRing(), { tolerance: 8, ...NO_TRIM });
+    expect(alphaAt(result, 6, 6)).toBe(0);
+    expect(alphaAt(result, 4, 4)).toBeGreaterThan(0);
+  });
+
+  it('preserves enclosed background in safe mode', async () => {
+    const result = await removeBackground(makeRing(), {
+      tolerance: 8,
+      ...NO_TRIM,
+      removeEnclosedBackground: false,
+    });
+    expect(alphaAt(result, 6, 6)).toBe(255);
+  });
+
+  it('absorbs compression drift in the enclosed region', async () => {
+    const image = makeRing();
+    setPixel(image, 6, 6, [3, 249, 2, 255]);
+    const result = await removeBackground(image, { tolerance: 10, ...NO_TRIM });
+    expect(alphaAt(result, 6, 6)).toBe(0);
+  });
+
+  it('trades sprite detail for chroma-key completeness via the toggle', async () => {
+    const image = makeRing();
+    setPixel(image, 4, 4, [0, 255, 0, 255]);
+
+    const keyed = await removeBackground(image, { tolerance: 8, ...NO_TRIM });
+    const safe = await removeBackground(image, {
+      tolerance: 8,
+      ...NO_TRIM,
+      removeEnclosedBackground: false,
+    });
+
+    expect(alphaAt(keyed, 4, 4)).toBe(0);
+    expect(alphaAt(safe, 4, 4)).toBeGreaterThan(0);
+  });
+
+  it('erodes background fringe over multiple passes', async () => {
+    const image = makeImage(24, 24, [0, 255, 0, 255]);
+    fillRect(image, 8, 8, 8, 8, [220, 30, 40, 255]);
+    // One-pixel halo of blended background: outside the flood-fill tolerance
+    // (1025 > 900) but inside the first erosion pass (1025 < 1406).
+    fillRect(image, 7, 7, 10, 1, [20, 240, 20, 255]);
+    fillRect(image, 7, 16, 10, 1, [20, 240, 20, 255]);
+
+    const trimmed = await removeBackground(image, { tolerance: 30, edgeTrim: 2, innerStroke: 0 });
+    const untrimmed = await removeBackground(image, { tolerance: 30, ...NO_TRIM });
+
+    expect(alphaAt(trimmed, 8, 7)).toBe(0);
+    expect(alphaAt(untrimmed, 8, 7)).toBeGreaterThan(0);
+  });
+
+  it('tints the edge ring toward black for the inner stroke', async () => {
+    const image = makeImage(24, 24, [0, 255, 0, 255]);
+    fillRect(image, 8, 8, 8, 8, [200, 200, 200, 255]);
+
+    const result = await removeBackground(image, {
+      tolerance: 30,
+      edgeTrim: 0,
+      innerStroke: 50,
+    });
+
+    expect(rgbAt(result, 8, 8)).toEqual([100, 100, 100]);
+    // The interior never borders transparency, so it keeps its colour.
+    expect(rgbAt(result, 12, 12)).toEqual([200, 200, 200]);
+  });
+
+  it('reports a monotonic 0–1 ratio that ends at 1', async () => {
+    const image = makeImage(32, 32, [0, 255, 0, 255]);
+    fillRect(image, 8, 8, 16, 16, [220, 30, 40, 255]);
+
+    const ratios: number[] = [];
+    await removeBackground(
+      image,
+      { tolerance: 30, edgeTrim: 1, innerStroke: 10 },
+      { bandPixels: 64, onProgress: (ratio) => ratios.push(ratio) },
+    );
+
+    expect(ratios.length).toBeGreaterThan(4);
+    expect(ratios[ratios.length - 1]).toBe(1);
+    for (let i = 1; i < ratios.length; i++) {
+      expect(ratios[i]).toBeGreaterThanOrEqual(ratios[i - 1] ?? 0);
+    }
+  });
+});
+
+// ── Slicing ───────────────────────────────────────────────────────────────
+
+describe('sliceSprites', () => {
+  /** Transparent sheet with opaque blocks — i.e. a post-removal buffer. */
+  function sheet(width: number, height: number): PixelBuffer {
+    return makeImage(width, height, [0, 0, 0, 0]);
+  }
+
+  it('splits disconnected components', async () => {
+    const image = sheet(32, 16);
+    fillRect(image, 2, 2, 6, 6, [255, 0, 0, 255]);
+    fillRect(image, 20, 2, 6, 6, [0, 0, 255, 255]);
+
+    const regions = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
+
+    expect(regions).toHaveLength(2);
+    expect(regions[0]).toMatchObject({ x: 2, y: 2, width: 6, height: 6, pixelCount: 36 });
+    expect(regions[1]).toMatchObject({ x: 20, y: 2, width: 6, height: 6 });
+    expect(regions[0]?.origin).toBe('detected');
+    expect(regions[0]?.id).not.toBe(regions[1]?.id);
+  });
+
+  it('drops components below the minimum size', async () => {
+    const image = sheet(32, 16);
+    fillRect(image, 2, 2, 6, 6, [255, 0, 0, 255]);
+    setPixel(image, 25, 9, [0, 0, 255, 255]);
+
+    const regions = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
+
+    expect(regions).toHaveLength(1);
+    expect(regions[0]?.x).toBe(2);
+  });
+
+  it('merges boxes inside the gap and keeps wider ones apart', async () => {
+    const image = sheet(32, 16);
+    fillRect(image, 2, 2, 6, 6, [255, 0, 0, 255]);
+    fillRect(image, 11, 2, 6, 6, [0, 0, 255, 255]); // three empty columns between
+
+    const merged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 4, padding: 0 });
+    const apart = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
+
+    expect(merged).toHaveLength(1);
+    expect(merged[0]).toMatchObject({ x: 2, y: 2, width: 15, height: 6, pixelCount: 72 });
+    expect(apart).toHaveLength(2);
+  });
+
+  it('pads and clamps to the image bounds', async () => {
+    const image = sheet(32, 32);
+    fillRect(image, 0, 0, 6, 6, [255, 0, 0, 255]);
+    fillRect(image, 26, 26, 6, 6, [0, 0, 255, 255]);
+
+    const regions = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 2 });
+
+    expect(regions[0]).toMatchObject({ x: 0, y: 0, width: 10, height: 10 });
+    expect(regions[1]).toMatchObject({ x: 24, y: 24, width: 8, height: 8 });
+    for (const region of regions) {
+      expect(region.x + region.width).toBeLessThanOrEqual(32);
+      expect(region.y + region.height).toBeLessThanOrEqual(32);
+    }
+  });
+
+  it('sorts by row band, then left to right', async () => {
+    const image = sheet(32, 32);
+    fillRect(image, 20, 2, 6, 6, [255, 0, 0, 255]);
+    fillRect(image, 2, 3, 6, 6, [0, 255, 0, 255]);
+    fillRect(image, 2, 20, 6, 6, [0, 0, 255, 255]);
+
+    const regions = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
+
+    expect(regions.map((r) => [r.x, r.y])).toEqual([
+      [2, 3],
+      [20, 2],
+      [2, 20],
+    ]);
+  });
+
+  it('ignores near-transparent pixels below the alpha threshold', async () => {
+    const image = sheet(32, 16);
+    fillRect(image, 2, 2, 6, 6, [255, 0, 0, 8]);
+
+    const regions = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
+
+    expect(regions).toHaveLength(0);
+  });
+});
+
+describe('isUniformGrid', () => {
+  it('detects equal-sized frames', () => {
+    expect(isUniformGrid([
+      { width: 16, height: 16 },
+      { width: 16, height: 16 },
+      { width: 17, height: 16 },
+    ])).toBe(true);
+  });
+
+  it('rejects ragged sets and single regions', () => {
+    expect(isUniformGrid([{ width: 16, height: 16 }, { width: 40, height: 9 }])).toBe(false);
+    expect(isUniformGrid([{ width: 16, height: 16 }])).toBe(false);
+  });
+});
+
+// ── Cropping ──────────────────────────────────────────────────────────────
+
+describe('cropPixels', () => {
+  it('copies the rect and leaves out-of-bounds pixels transparent', () => {
+    const image = makeImage(8, 8, [10, 20, 30, 255]);
+    setPixel(image, 6, 6, [200, 100, 50, 255]);
+
+    const crop = cropPixels(image, 5, 5, 4, 4);
+
+    expect(crop.width).toBe(4);
+    expect(rgbAt(crop, 1, 1)).toEqual([200, 100, 50]);
+    expect(alphaAt(crop, 3, 3)).toBe(0); // outside the source
+  });
+});
+
+describe('squareCropPixels', () => {
+  it('centres a square and composites the raw colours over the background', () => {
+    const raw = makeImage(16, 16, [0, 255, 0, 255]);
+    fillRect(raw, 4, 6, 8, 4, [200, 40, 40, 255]);
+    const mask = makeImage(16, 16, [0, 255, 0, 0]);
+    fillRect(mask, 4, 6, 8, 4, [200, 40, 40, 255]);
+
+    const square = squareCropPixels(
+      raw,
+      mask,
+      { x: 4, y: 6, width: 8, height: 4 },
+      { r: 0, g: 255, b: 0 },
+    );
+
+    expect(square.width).toBe(8);
+    expect(square.height).toBe(8);
+    expect(rgbAt(square, 4, 4)).toEqual([200, 40, 40]); // sprite row
+    expect(rgbAt(square, 4, 0)).toEqual([0, 255, 0]); // background padding
+    expect(alphaAt(square, 0, 0)).toBe(255);
+  });
+});
+
+// ── Scaling ───────────────────────────────────────────────────────────────
+
+describe('scaler', () => {
+  function makeBuffer(width: number, height: number, pixelAt: (x: number, y: number) => Rgba) {
+    const image = makeImage(width, height, [0, 0, 0, 0]);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) setPixel(image, x, y, pixelAt(x, y));
+    }
+    return image;
+  }
+
+  it('detects 4x pixel blocks', () => {
+    const image = makeBuffer(64, 64, (x, y) =>
+      (Math.floor(x / 4) + Math.floor(y / 4)) % 2 === 0
+        ? [230, 40, 70, 255]
+        : [30, 80, 210, 255],
+    );
+
+    expect(detectPixelArtScale(image)).toBe(0.25);
+    expect(resolveExportScale(image, 'auto')).toBe(0.25);
+    expect(resolveExportScale(image, 0.5)).toBe(0.5);
+  });
+
+  it('leaves native single-pixel art at 1x', () => {
+    const image = makeBuffer(64, 64, (x, y) =>
+      (x + y) % 2 === 0 ? [255, 255, 255, 255] : [0, 0, 0, 255],
+    );
+    expect(detectPixelArtScale(image)).toBe(1);
+  });
+
+  it('duplicates pixels on nearest-neighbour upscale', () => {
+    const image = makeBuffer(2, 2, (x, y) =>
+      x === 0 && y === 0 ? [255, 0, 0, 255] : [0, 0, 255, 255],
+    );
+
+    const scaled = scaleNearest(image, 2);
+
+    expect([scaled.width, scaled.height]).toEqual([4, 4]);
+    expect(rgbAt(scaled, 0, 0)).toEqual([255, 0, 0]);
+    expect(rgbAt(scaled, 1, 1)).toEqual([255, 0, 0]);
+    expect(rgbAt(scaled, 2, 0)).toEqual([0, 0, 255]);
+  });
+
+  it('picks the block colour on nearest-neighbour downscale', () => {
+    const image = makeBuffer(4, 4, (x, y) =>
+      Math.floor(x / 2) === 0 && Math.floor(y / 2) === 0 ? [255, 0, 0, 255] : [0, 0, 255, 255],
+    );
+
+    const scaled = scaleNearest(image, 0.5);
+
+    expect([scaled.width, scaled.height]).toEqual([2, 2]);
+    expect(rgbAt(scaled, 0, 0)).toEqual([255, 0, 0]);
+    expect(rgbAt(scaled, 1, 1)).toEqual([0, 0, 255]);
+  });
+});
+
+// ── Cancellation ──────────────────────────────────────────────────────────
+
+describe('chunk-level cancellation', () => {
+  it('stops calling the band step once the signal flips', async () => {
+    const signal = { cancelled: false };
+    let bands = 0;
+
+    const run = runInBands(1000, 10, { signal, sliceMs: 0, onProgress: () => {
+      if (bands === 2) signal.cancelled = true;
+    } }, () => {
+      bands++;
+    });
+
+    await expect(run).rejects.toBeInstanceOf(CancelledError);
+    expect(bands).toBe(2);
+  });
+
+  it('aborts removeBackground between bands', async () => {
+    const image = makeImage(64, 64, [0, 255, 0, 255]);
+    fillRect(image, 16, 16, 32, 32, [220, 30, 40, 255]);
+
+    const signal = { cancelled: false };
+    let updates = 0;
+    let error: unknown;
+
+    try {
+      await removeBackground(
+        image,
+        { tolerance: 30, edgeTrim: 2, innerStroke: 20 },
+        {
+          signal,
+          bandPixels: 64,
+          sliceMs: 0,
+          onProgress: () => {
+            updates++;
+            if (updates === 3) signal.cancelled = true;
+          },
+        },
+      );
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(isCancelled(error)).toBe(true);
+    expect((error as Error).name).toBe('AbortError');
+    // A full run of this image reports hundreds of bands.
+    expect(updates).toBeLessThan(10);
+  });
+
+  it('aborts sliceSprites between bands', async () => {
+    const image = makeImage(64, 64, [0, 0, 0, 0]);
+    fillRect(image, 4, 4, 40, 40, [255, 0, 0, 255]);
+
+    const signal = { cancelled: false };
+    let updates = 0;
+    let error: unknown;
+
+    try {
+      await sliceSprites(
+        image,
+        { minSpriteSize: 4, mergeGap: 0, padding: 0 },
+        {
+          signal,
+          bandPixels: 64,
+          sliceMs: 0,
+          onProgress: () => {
+            updates++;
+            if (updates === 3) signal.cancelled = true;
+          },
+        },
+      );
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(isCancelled(error)).toBe(true);
+    expect(updates).toBeLessThan(10);
+  });
+});
+
+// ── Hashing ───────────────────────────────────────────────────────────────
+
+describe('sha256Hex', () => {
+  it('matches the published digest for "abc"', async () => {
+    const bytes = new TextEncoder().encode('abc');
+    expect(await sha256Hex(bytes)).toBe(
+      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+    );
+  });
+
+  it('accepts a raw ArrayBuffer and hashes 64 hex chars', async () => {
+    const buffer = new Uint8Array([1, 2, 3, 4]).buffer;
+    const digest = await sha256Hex(buffer);
+    expect(digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(digest).toBe(await sha256Hex(new Uint8Array([1, 2, 3, 4])));
+  });
+});
