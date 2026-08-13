@@ -1,0 +1,245 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Flynn-Mac-97/Sprite_Intelligent_Segmenter/schema/sprite-manifest.schema.json",
+  "title": "Sprite Segmenter manifest",
+  "description": "Engine-neutral description of one export archive produced by Sprite Intelligent Segmenter. The archive contains this document as `manifest.json` plus one PNG per frame at the path given by `frames[].file`. Everything an importer needs to place a sprite is here: the region it was cut from (`frame`), the tight content bounds inside that region (`trimmed`), the anchor point (`pivot`), the exported pixel size (`size`), and the provenance of any AI-generated pixels. Coordinates are integer pixels with the origin at the TOP-LEFT of the source image, x rightwards and y downwards. This file describes manifest version 1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "version", "generator", "source", "options", "frames"],
+  "properties": {
+    "schema": {
+      "description": "Format discriminator. Read this before anything else; a document without it is not a sprite-segmenter manifest.",
+      "type": "string",
+      "const": "sprite-segmenter/manifest"
+    },
+    "version": {
+      "description": "Manifest format version. This schema document validates version 1 only; a reader that sees a higher number should either fetch the matching schema or refuse the file rather than guess.",
+      "type": "integer",
+      "const": 1
+    },
+    "generator": {
+      "description": "The tool that wrote this manifest. Informational only - never branch on it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "examples": ["sprite-intelligent-segmenter"] },
+        "version": { "type": "string", "minLength": 1, "examples": ["0.1.0"] }
+      }
+    },
+    "source": {
+      "description": "The imported sprite sheet every `frames[].frame` rectangle is expressed in.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "width", "height", "hash"],
+      "properties": {
+        "name": {
+          "description": "File name of the imported sheet, as the operator saw it. Not a path.",
+          "type": "string",
+          "minLength": 1,
+          "examples": ["hero_sheet.png"]
+        },
+        "width": { "$ref": "#/$defs/positiveInteger", "description": "Source sheet width in pixels." },
+        "height": { "$ref": "#/$defs/positiveInteger", "description": "Source sheet height in pixels." },
+        "hash": {
+          "$ref": "#/$defs/sha256",
+          "description": "SHA-256 of the imported source file bytes. Re-import the same file and this value repeats, which is how a downstream pipeline detects that a sheet changed under it."
+        }
+      }
+    },
+    "options": {
+      "description": "The segmentation settings in force when this archive was written. Recorded so a run can be reproduced or audited; an importer that only places sprites can ignore this object entirely.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backgroundTolerance",
+        "minSpriteSize",
+        "padding",
+        "mergeGap",
+        "exportScale",
+        "edgeTrim",
+        "innerStroke",
+        "removeEnclosedBackground",
+        "squareCropMode"
+      ],
+      "properties": {
+        "backgroundTolerance": {
+          "description": "RGB euclidean tolerance used by the background flood fill.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 120
+        },
+        "minSpriteSize": {
+          "description": "Minimum opaque-pixel area for a connected component to count as a sprite.",
+          "type": "number",
+          "minimum": 0
+        },
+        "padding": {
+          "description": "Extra pixels added around each detected bounding box.",
+          "type": "number",
+          "minimum": 0
+        },
+        "mergeGap": {
+          "description": "Components whose bounding boxes are within this many pixels were merged into one sprite.",
+          "type": "number",
+          "minimum": 0
+        },
+        "exportScale": {
+          "description": "Export scale policy: a positive multiplier applied with nearest-neighbour sampling, or \"auto\" to let the tool infer a pixel-art block size. This is the POLICY; the factor actually applied to each frame is `frames[].scale`.",
+          "anyOf": [
+            { "type": "number", "exclusiveMinimum": 0 },
+            { "type": "string", "const": "auto" }
+          ]
+        },
+        "edgeTrim": {
+          "description": "Erosion passes stripping background fringe from alpha edges.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4
+        },
+        "innerStroke": {
+          "description": "Inner black stroke strength applied to edge pixels, 0 disables it.",
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "removeEnclosedBackground": {
+          "description": "Whether background-coloured regions enclosed by a silhouette were cleared.",
+          "type": "boolean"
+        },
+        "squareCropMode": {
+          "description": "Whether background removal was skipped and each sprite cropped square with its background intact.",
+          "type": "boolean"
+        }
+      }
+    },
+    "frames": {
+      "description": "One entry per exported sprite, in the order the tool exported them. Order is stable for a given input but carries no semantics - match frames by `name`, never by index. `name` values are unique within a manifest, as are `file` values.",
+      "type": "array",
+      "items": { "$ref": "#/$defs/frame" }
+    }
+  },
+  "$defs": {
+    "positiveInteger": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "nonNegativeInteger": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "sha256": {
+      "description": "Lowercase hex SHA-256 digest, 64 characters. Uppercase is accepted on read; this tool always writes lowercase.",
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{64}$"
+    },
+    "rect": {
+      "description": "Axis-aligned rectangle in source-image pixels, origin top-left. Covers x .. x+width-1 and y .. y+height-1 inclusive.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "$ref": "#/$defs/nonNegativeInteger" },
+        "y": { "$ref": "#/$defs/nonNegativeInteger" },
+        "width": { "$ref": "#/$defs/positiveInteger" },
+        "height": { "$ref": "#/$defs/positiveInteger" }
+      }
+    },
+    "provenance": {
+      "description": "Present only when the exported pixels for this frame came from a generation rather than the imported sheet. Its absence is a positive statement: those pixels are the operator's own.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["model", "prompt", "sourceHash", "createdAt"],
+      "properties": {
+        "model": {
+          "description": "Model identifier reported by the generation service.",
+          "type": "string",
+          "minLength": 1
+        },
+        "prompt": {
+          "description": "Full prompt text sent for this generation.",
+          "type": "string"
+        },
+        "sourceHash": {
+          "$ref": "#/$defs/sha256",
+          "description": "SHA-256 of the source PNG bytes the generation was seeded from. Usually the frame's own crop, so it differs from `source.hash`."
+        },
+        "createdAt": {
+          "description": "Unix epoch milliseconds at which the generation was produced.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "generationId": {
+          "description": "Opaque id from the metered service, letting one debit be traced end to end. Absent for local or offline generations.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "frame": {
+      "description": "One exported sprite. Two constraints cannot be expressed in JSON Schema and are checked by the reference adapter instead: `trimmed` must lie wholly inside `frame`, and the referenced PNG's pixel dimensions must equal `size`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "file", "frame", "trimmed", "pivot", "size", "scale", "sourceHash", "origin"],
+      "properties": {
+        "name": {
+          "description": "Operator-visible sprite name. Unique within the manifest; the natural key for an importer.",
+          "type": "string",
+          "minLength": 1,
+          "examples": ["hero_idle_01"]
+        },
+        "file": {
+          "description": "Path of this frame's PNG inside the archive, relative to the archive root and always using forward slashes. Never absolute and never containing a `..` segment, so it is safe to join onto an extraction directory.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+          "not": { "pattern": "(^|/)\\.\\.(/|$)" },
+          "examples": ["sprites/hero_idle_01.png"]
+        },
+        "frame": {
+          "$ref": "#/$defs/rect",
+          "description": "The region this sprite was cut from, in source-image space, padding included. This is the rectangle to highlight when showing where a sprite came from."
+        },
+        "trimmed": {
+          "$ref": "#/$defs/rect",
+          "description": "Tight bounds of the opaque content inside `frame`, in the SAME source-image space. Equals `frame` when the sprite fills its region or when transparency could not be measured. Use it to place a sprite without its empty margin: the offset within the frame is `trimmed.x - frame.x`, `trimmed.y - frame.y`."
+        },
+        "pivot": {
+          "description": "Anchor point in normalised frame space: 0,0 is the top-left corner of `frame` and 1,1 its bottom-right. The default is the bottom-centre of `trimmed`, which puts a character's feet on the ground regardless of empty margin. Multiply by `size` to get the pivot in exported pixels.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1 },
+            "y": { "type": "number", "minimum": 0, "maximum": 1 }
+          }
+        },
+        "size": {
+          "description": "Pixel dimensions of the PNG at `file`, after export scaling. This is authoritative: an importer should never have to decode the PNG to learn its size.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height"],
+          "properties": {
+            "width": { "$ref": "#/$defs/positiveInteger" },
+            "height": { "$ref": "#/$defs/positiveInteger" }
+          }
+        },
+        "scale": {
+          "description": "Nearest-neighbour factor applied to this frame's pixels at export time. 1 means untouched; 0.25 means a 4x-upscaled pixel-art sprite was reduced back to its true resolution. Frames may differ, so read it per frame rather than from `options.exportScale`.",
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "sourceHash": {
+          "$ref": "#/$defs/sha256",
+          "description": "SHA-256 of the sheet this frame was cut from. Equals `source.hash` for every frame taken from the imported sheet, and lets a frame stay traceable if manifests are ever merged."
+        },
+        "origin": {
+          "description": "How the region came to exist: `detected` from automatic segmentation, `manual` drawn by the operator, `split` from dividing a detection, `merged` from combining detections. Useful for reviewing which frames a human touched.",
+          "type": "string",
+          "enum": ["detected", "manual", "split", "merged"]
+        },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    }
+  }
+}
