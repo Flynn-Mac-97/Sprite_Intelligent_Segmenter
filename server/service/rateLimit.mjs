@@ -20,31 +20,43 @@ export function createRateLimiter({
   max = DEFAULT_MAX_REQUESTS,
   now = () => Date.now(),
 } = {}) {
-  /** @type {Map<string, number[]>} subjectId -> request timestamps in the window */
+  /** @type {Map<string, {id: string, at: number}[]>} subjectId -> hits in the window */
   const hits = new Map();
+  let nextHitId = 1;
 
   return {
-    /** Throws `rate_limited` when the subject is over budget; records the hit otherwise. */
+    /**
+     * Throws `rate_limited` when the subject is over budget; records the hit
+     * otherwise and returns a token identifying THIS hit. Release takes the
+     * token rather than the subject: popping the most recent entry frees
+     * whichever request happened to push last, which under concurrency is
+     * rarely the caller's own.
+     */
     check(subjectId) {
       const currentTime = now();
       const cutoff = currentTime - windowMs;
-      const recent = (hits.get(subjectId) ?? []).filter((t) => t > cutoff);
+      const recent = (hits.get(subjectId) ?? []).filter((entry) => entry.at > cutoff);
 
       if (recent.length >= max) {
-        const oldest = recent[0] ?? currentTime;
+        const oldest = recent[0]?.at ?? currentTime;
         const retryAfterSeconds = Math.max(1, Math.ceil((oldest + windowMs - currentTime) / 1000));
         hits.set(subjectId, recent);
         throw errors.rateLimited(retryAfterSeconds);
       }
 
-      recent.push(currentTime);
+      const token = { id: `hit_${nextHitId++}`, at: currentTime };
+      recent.push(token);
       hits.set(subjectId, recent);
+      return { subjectId, id: token.id };
     },
 
-    /** Frees a slot when the work never happened, so a refund also refunds the quota. */
-    release(subjectId) {
-      const recent = hits.get(subjectId);
-      if (recent && recent.length > 0) recent.pop();
+    /** Frees the caller's own slot when the work never happened. */
+    release(token) {
+      if (!token?.subjectId || !token?.id) return;
+      const recent = hits.get(token.subjectId);
+      if (!recent) return;
+      const index = recent.findIndex((entry) => entry.id === token.id);
+      if (index !== -1) recent.splice(index, 1);
     },
   };
 }

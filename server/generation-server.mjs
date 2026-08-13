@@ -10,14 +10,19 @@
  *   GET  /api/session    Authorization: Bearer <session>   -> balance + plan
  *   GET  /health
  *
- * Sprite bytes live in memory for the length of the request. Nothing is written
- * to disk: this file imports no filesystem module, by design.
+ * Sprite bytes live in memory for the length of the request and are never
+ * written to disk. The entitlement ledger IS persisted — debit records and
+ * session metadata only — because idempotency that dies with the process would
+ * let a restart charge the same requestId twice. See service/durableStore.mjs,
+ * which keeps image payloads out of the file deliberately and has a test that
+ * fails if any ever reach it.
  */
 
 import http from 'node:http';
 import { regenerateWithOpenAI } from './openrouter-core.mjs';
 import { randomUUID } from 'node:crypto';
 import { createMemoryStore } from './service/entitlements.mjs';
+import { createDurableStore } from './service/durableStore.mjs';
 import { createGenerationHandler } from './service/generate.mjs';
 import { createRateLimiter } from './service/rateLimit.mjs';
 import { ServiceError, toServiceError } from './service/errors.mjs';
@@ -26,14 +31,26 @@ const PORT = Number(process.env.SPRITE_GENERATION_PORT ?? 8788);
 const MAX_BODY_BYTES = 30_000_000;
 
 /**
- * Development seed. A real deployment injects a durable store here; the handler
- * only depends on the interface documented in service/entitlements.mjs.
+ * Entitlements are durable by default: idempotency that dies with the process
+ * is not idempotency, and a restart that lets the same requestId charge twice is
+ * TARGET.md outcome 3's stated fail condition. Set SPRITE_STORE=memory only for
+ * throwaway experiments where losing the ledger is the point.
  */
-const store = createMemoryStore({
-  seed: {
-    sessions: { 'dev-session': { subjectId: 'dev-user', plan: 'studio' } },
-    balances: { 'dev-user': Number(process.env.SPRITE_DEV_TOKENS ?? 100) },
-  },
+const store =
+  process.env.SPRITE_STORE === 'memory'
+    ? createMemoryStore({
+        seed: {
+          sessions: { 'dev-session': { subjectId: 'dev-user', plan: 'studio' } },
+          balances: { 'dev-user': Number(process.env.SPRITE_DEV_TOKENS ?? 100) },
+        },
+      })
+    : createDurableStore({ path: process.env.SPRITE_STORE_PATH ?? '.data/entitlements.json' });
+
+// Seeding is idempotent: issueSession only sets a balance for a subject that has
+// none, so a restart never tops anybody back up.
+store.issueSession('dev-session', {
+  subjectId: 'dev-user',
+  balance: Number(process.env.SPRITE_DEV_TOKENS ?? 100),
 });
 
 const rateLimiter = createRateLimiter();

@@ -185,6 +185,10 @@ export function createMemoryStore({ seed = {}, now = () => Date.now() } = {}) {
     release(reservationId) {
       const reservation = reservationsById.get(reservationId);
       if (!reservation) return null;
+      // A reopened reservation already delivered its images once. Refunding it
+      // now would hand back credit for work the user received, so a failed
+      // re-run of an expired result leaves the original debit standing.
+      if ((reservation.reopens ?? 0) > 0) return reservation;
       if (reservation.state === 'reserved') {
         reservation.state = 'released';
         const balance = balances.get(reservation.subjectId) ?? 0;

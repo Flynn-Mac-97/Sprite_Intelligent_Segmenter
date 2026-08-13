@@ -67,7 +67,7 @@ export function createGenerationHandler({
     // 4. Throttle before reserving, so a refused request is never billed.
     //    A replay of work already done is not new load, so it skips the limiter.
     const alreadyDone = store.findReservation?.(requestId)?.state === 'committed';
-    if (rateLimiter && !alreadyDone) rateLimiter.check(session.subjectId);
+    const rateToken = rateLimiter && !alreadyDone ? rateLimiter.check(session.subjectId) : null;
 
     // 5. Server prices the request. A client-sent cost is ignored by construction,
     //    and the count the provider is asked for is the same one that was billed.
@@ -120,9 +120,10 @@ export function createGenerationHandler({
         return { ...payload, balance: store.getBalance(session.subjectId), replayed: false };
       } catch (error) {
         // The user is not billed for our provider's bad day, and a refunded
-        // attempt gives its throttle slot back too.
+        // attempt gives its own throttle slot back — by token, so concurrency
+        // cannot free somebody else's.
         store.release(reservation.id);
-        rateLimiter?.release(session.subjectId);
+        if (rateToken) rateLimiter?.release(rateToken);
         throw toServiceError(error);
       }
     }
