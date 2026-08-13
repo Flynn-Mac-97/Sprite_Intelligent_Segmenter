@@ -1,0 +1,243 @@
+/**
+ * Design tokens — the single source of colour, type, spacing, radius, shadow,
+ * motion and focus values for the whole app (TARGET.md outcome 4).
+ *
+ * Rules this file exists to enforce:
+ *   - No raw hex / rgb / hsl anywhere else. `styles/app.css` and every
+ *     component read from here, never from a literal.
+ *   - No px font sizes anywhere. Type is a rem scale defined below.
+ *   - The theme is stamped on <html data-theme> before first paint by
+ *     index.html, so nothing flashes.
+ *
+ * ── Contrast anchor (TARGET.md, SUGGESTION baseline) ───────────────────────
+ *   4.5:1 body text · 3:1 large text and control boundaries · both themes.
+ *
+ * Measured with the WCAG 2.x relative-luminance formula. Every pair shipped
+ * below, in both themes:
+ *
+ *   DARK THEME                                                ratio   min
+ *   text-primary   #E8ECF2 on surface-base    #0E1013        16.07   4.5  PASS
+ *   text-primary   #E8ECF2 on surface-raised  #171A20        14.70   4.5  PASS
+ *   text-primary   #E8ECF2 on surface-inset   #1E222A        13.44   4.5  PASS
+ *   text-primary   #E8ECF2 on surface-sunken  #0A0C0F        16.52   4.5  PASS
+ *   text-secondary #AEB8C7 on surface-base    #0E1013         9.51   4.5  PASS
+ *   text-secondary #AEB8C7 on surface-raised  #171A20         8.70   4.5  PASS
+ *   text-secondary #AEB8C7 on surface-inset   #1E222A         7.96   4.5  PASS
+ *   accent         #57D9AE on surface-base    #0E1013        10.83   4.5  PASS
+ *   accent         #57D9AE on surface-raised  #171A20         9.91   4.5  PASS
+ *   accent         #57D9AE on surface-inset   #1E222A         9.06   4.5  PASS
+ *   text-on-accent #08110D on accent          #57D9AE        10.89   4.5  PASS
+ *   text-on-accent #08110D on accent-hover    #74E5C0        12.51   4.5  PASS
+ *   success        #5FD68F on surface-raised  #171A20         9.54   4.5  PASS
+ *   warn           #E9B44C on surface-raised  #171A20         9.21   4.5  PASS
+ *   danger         #FF7A85 on surface-raised  #171A20         6.95   4.5  PASS
+ *   danger         #FF7A85 on surface-base    #0E1013         7.60   4.5  PASS
+ *   border-strong  #707C8F on surface-base    #0E1013         4.51   3    PASS
+ *   border-strong  #707C8F on surface-raised  #171A20         4.12   3    PASS
+ *   border-strong  #707C8F on surface-inset   #1E222A         3.77   3    PASS
+ *   focus-ring     #8AE7FF on surface-base    #0E1013        13.57   3    PASS
+ *   focus-ring     #8AE7FF on surface-raised  #171A20        12.41   3    PASS
+ *   focus-ring     #8AE7FF on surface-inset   #1E222A        11.35   3    PASS
+ *
+ *   LIGHT THEME                                               ratio   min
+ *   text-primary   #12161B on surface-base    #E9EDF3        15.46   4.5  PASS
+ *   text-primary   #12161B on surface-raised  #FFFFFF        18.16   4.5  PASS
+ *   text-primary   #12161B on surface-inset   #F2F5F9        16.61   4.5  PASS
+ *   text-primary   #12161B on surface-sunken  #DEE4EC        14.20   4.5  PASS
+ *   text-secondary #4A5462 on surface-base    #E9EDF3         6.53   4.5  PASS
+ *   text-secondary #4A5462 on surface-raised  #FFFFFF         7.68   4.5  PASS
+ *   text-secondary #4A5462 on surface-inset   #F2F5F9         7.02   4.5  PASS
+ *   accent         #0C7358 on surface-base    #E9EDF3         4.95   4.5  PASS
+ *   accent         #0C7358 on surface-raised  #FFFFFF         5.82   4.5  PASS
+ *   accent         #0C7358 on surface-inset   #F2F5F9         5.32   4.5  PASS
+ *   text-on-accent #FFFFFF on accent          #0C7358         5.82   4.5  PASS
+ *   text-on-accent #FFFFFF on accent-hover    #0A5F49         7.65   4.5  PASS
+ *   success        #146B41 on surface-raised  #FFFFFF         6.54   4.5  PASS
+ *   warn           #7A5200 on surface-raised  #FFFFFF         6.92   4.5  PASS
+ *   danger         #B02A28 on surface-raised  #FFFFFF         6.55   4.5  PASS
+ *   danger         #B02A28 on surface-base    #E9EDF3         5.57   4.5  PASS
+ *   border-strong  #6E7A8B on surface-base    #E9EDF3         3.71   3    PASS
+ *   border-strong  #6E7A8B on surface-raised  #FFFFFF         4.36   3    PASS
+ *   border-strong  #6E7A8B on surface-inset   #F2F5F9         3.98   3    PASS
+ *   focus-ring     #0B5FA5 on surface-base    #E9EDF3         5.59   3    PASS
+ *   focus-ring     #0B5FA5 on surface-raised  #FFFFFF         6.57   3    PASS
+ *   focus-ring     #0B5FA5 on surface-inset   #F2F5F9         6.01   3    PASS
+ *
+ * Exempt by intent: the preview-surface tokens below. They are a measuring
+ * instrument for sprite alpha, not a text background — nothing renders text on
+ * them. `--preview-*` never carries UI copy.
+ * `--border-subtle` is decoration between two surfaces, not a control
+ * boundary; every interactive boundary uses `--border-strong`.
+ */
+
+:root {
+  /* ── Surfaces (dark is the default; a graphite stack, not a blue one) ──── */
+  --surface-base: #0e1013;
+  --surface-raised: #171a20;
+  --surface-inset: #1e222a;
+  --surface-sunken: #0a0c0f;
+  --surface-hover: #232833;
+  --surface-active: #2b313d;
+
+  /* ── Lines ────────────────────────────────────────────────────────────── */
+  --border-subtle: #2a303a;
+  --border-strong: #707c8f;
+
+  /* ── Text ─────────────────────────────────────────────────────────────── */
+  --text-primary: #e8ecf2;
+  --text-secondary: #aeb8c7;
+  --text-on-accent: #08110d;
+
+  /* ── One accent ───────────────────────────────────────────────────────── */
+  --accent: #57d9ae;
+  --accent-hover: #74e5c0;
+  --accent-wash: rgb(87 217 174 / 12%);
+
+  /* ── Semantic ─────────────────────────────────────────────────────────── */
+  --success: #5fd68f;
+  --warn: #e9b44c;
+  --danger: #ff7a85;
+  --danger-wash: rgb(255 122 133 / 14%);
+  --warn-wash: rgb(233 180 76 / 14%);
+
+  /* ── Preview surfaces — for judging sprite alpha, never for text ──────── */
+  --preview-checker-a: #1c2028;
+  --preview-checker-b: #131720;
+  --preview-dark: #000000;
+  --preview-light: #ffffff;
+  --preview-checker-size: 16px;
+  --preview-checker-size-sm: 8px;
+
+  /* ── Scrim + shadow ───────────────────────────────────────────────────── */
+  --scrim: rgb(4 6 10 / 78%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 40%);
+  --shadow-md: 0 6px 18px rgb(0 0 0 / 45%);
+  --shadow-lg: 0 24px 64px rgb(0 0 0 / 60%);
+
+  /* ── Region editor overlay ────────────────────────────────────────────── */
+  --region-line: #57d9ae;
+  --region-line-idle: #aeb8c7;
+  --region-fill: rgb(87 217 174 / 10%);
+  --region-marked: #e9b44c;
+  --region-handle: #e8ecf2;
+  /* Two-tone region stroke: one light and one dark line, so an outline stays
+     legible over black pixels, white pixels or a checkerboard. */
+  --region-stroke-dark: rgb(8 12 18 / 85%);
+  --region-stroke-light: rgb(240 244 250 / 85%);
+  --grid-line: rgb(232 236 242 / 22%);
+
+  /* ── Type ─────────────────────────────────────────────────────────────── */
+  --font-sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'Cascadia Mono', 'Consolas', 'Courier New', 'Lucida Console', monospace;
+
+  --font-size-2xs: 0.6875rem; /* 11px @16 — badges, handles */
+  --font-size-xs: 0.75rem; /* 12px — labels, readouts */
+  --font-size-sm: 0.8125rem; /* 13px — controls */
+  --font-size-md: 0.875rem; /* 14px — body */
+  --font-size-lg: 1rem; /* 16px — panel headings */
+  --font-size-xl: 1.125rem; /* 18px — app title */
+
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-bold: 700;
+
+  --line-height-tight: 1.2;
+  --line-height-normal: 1.45;
+
+  --tracking-wide: 0.04em;
+  --tracking-caps: 0.08em;
+
+  /* ── Spacing (4px base) ───────────────────────────────────────────────── */
+  --space-0: 0;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.5rem;
+  --space-6: 2rem;
+  --space-7: 3rem;
+
+  /* ── Radius ───────────────────────────────────────────────────────────── */
+  --radius-sm: 3px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+  --radius-pill: 999px;
+
+  /* ── Borders ──────────────────────────────────────────────────────────── */
+  --border-width: 1px;
+  --border-width-thick: 2px;
+
+  /* ── Motion ───────────────────────────────────────────────────────────── */
+  --duration-instant: 80ms;
+  --duration-fast: 140ms;
+  --duration-slow: 240ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0.2, 1);
+  --ease-out: cubic-bezier(0, 0, 0.2, 1);
+
+  /* ── Focus ring — one ring for every focusable thing, both themes ─────── */
+  --focus-ring-color: #8ae7ff;
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 2px;
+
+  /* ── Control metrics ──────────────────────────────────────────────────── */
+  --control-height: 2rem;
+  --control-height-sm: 1.625rem;
+  --hit-target: 1.75rem;
+}
+
+[data-theme='light'] {
+  --surface-base: #e9edf3;
+  --surface-raised: #ffffff;
+  --surface-inset: #f2f5f9;
+  --surface-sunken: #dee4ec;
+  --surface-hover: #e3e9f1;
+  --surface-active: #d6dee9;
+
+  --border-subtle: #c3ccd9;
+  --border-strong: #6e7a8b;
+
+  --text-primary: #12161b;
+  --text-secondary: #4a5462;
+  --text-on-accent: #ffffff;
+
+  --accent: #0c7358;
+  --accent-hover: #0a5f49;
+  --accent-wash: rgb(12 115 88 / 10%);
+
+  --success: #146b41;
+  --warn: #7a5200;
+  --danger: #b02a28;
+  --danger-wash: rgb(176 42 40 / 10%);
+  --warn-wash: rgb(122 82 0 / 12%);
+
+  /* The checkerboard follows the theme so it stays a quiet backdrop rather
+     than a bright hole in the page; `--preview-dark` and `--preview-light`
+     deliberately do not, because they are the absolute black and white a
+     sprite is judged against. */
+  --preview-checker-a: #d8dee7;
+  --preview-checker-b: #eef1f6;
+
+  --scrim: rgb(18 22 27 / 55%);
+  --shadow-sm: 0 1px 2px rgb(18 22 27 / 12%);
+  --shadow-md: 0 6px 18px rgb(18 22 27 / 16%);
+  --shadow-lg: 0 24px 64px rgb(18 22 27 / 26%);
+
+  --region-line: #0c7358;
+  --region-line-idle: #4a5462;
+  --region-fill: rgb(12 115 88 / 10%);
+  --region-marked: #7a5200;
+  --region-handle: #12161b;
+  --region-stroke-dark: rgb(18 22 27 / 80%);
+  --region-stroke-light: rgb(255 255 255 / 90%);
+  --grid-line: rgb(18 22 27 / 22%);
+
+  --focus-ring-color: #0b5fa5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-instant: 0ms;
+    --duration-fast: 0ms;
+    --duration-slow: 0ms;
+  }
+}
