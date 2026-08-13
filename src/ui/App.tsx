@@ -42,6 +42,13 @@ import { PreviewSurfaceProvider, type PreviewSurface } from './primitives/previe
 import { Button } from './primitives/Button';
 import { useTheme } from './primitives/theme';
 
+/**
+ * One sentence for every cancelled run, detection or export. Both stop the same
+ * way — nothing written, nothing changed — so they must not read as two
+ * different outcomes.
+ */
+const CANCELLED_MESSAGE = 'Cancelled — nothing was changed';
+
 export function App() {
   const source = useStore((state) => state.source);
   const sprites = useStore((state) => state.sprites);
@@ -56,9 +63,6 @@ export function App() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
-  // Set while the export is inside `exportArchive`, which takes no cancel
-  // signal — see `ui/export.ts`. Cancel says so rather than staying lit.
-  const [uninterruptible, setUninterruptible] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [capability, setCapability] = useState<GenerationCapability>({
     available: false,
@@ -168,12 +172,14 @@ export function App() {
   const cancel = useCallback(() => {
     // Bump the run id first: whatever the pipeline does next is ignored, so the
     // UI is idle immediately regardless of how long teardown takes. The export
-    // reads the same intent from its own flag, between bands.
+    // reads the same intent from its own flag — between measure bands, between
+    // sprites inside the archive, and either side of the DEFLATE pass — and
+    // ends in this same state, with no partial file and nothing changed.
     runSeq.current += 1;
     exportCancelled.current = true;
     jobRef.current?.cancel();
     jobRef.current = null;
-    setJob({ status: 'idle', ratio: 0, message: 'Cancelled — nothing was changed' });
+    setJob({ status: 'idle', ratio: 0, message: CANCELLED_MESSAGE });
   }, []);
 
   const newImage = useCallback(() => {
@@ -206,7 +212,6 @@ export function App() {
     setExporting(true);
     setError(null);
     exportCancelled.current = false;
-    setUninterruptible(null);
     setJob({ status: 'running', ratio: 0, message: 'Preparing export' });
     try {
       const { blob } = await runExport({
@@ -223,12 +228,10 @@ export function App() {
             return exportCancelled.current;
           },
         },
-        onProgress: ({ ratio, message, cancellable }) => {
-          setUninterruptible(
-            cancellable
-              ? null
-              : 'The archive is being written — this step cannot be stopped part-way',
-          );
+        // A tick that lands after Cancel must not resurrect the running state:
+        // the archive reports from inside its own loop, so one can be in flight
+        // at the moment the button is pressed.
+        onProgress: ({ ratio, message }) => {
           if (!exportCancelled.current) setJob({ status: 'running', ratio, message });
         },
       });
@@ -241,14 +244,15 @@ export function App() {
       });
     } catch (cause) {
       if (isCancelled(cause)) {
-        setJob({ status: 'idle', ratio: 0, message: 'Export cancelled' });
+        // Word for word what a cancelled detection says, because it means the
+        // same thing: the run stopped, no file was written, no sprite changed.
+        setJob({ status: 'idle', ratio: 0, message: CANCELLED_MESSAGE });
         return;
       }
       setError(cause instanceof Error ? cause.message : String(cause));
       setJob({ status: 'error', ratio: 0, message: 'Export failed' });
     } finally {
       setExporting(false);
-      setUninterruptible(null);
     }
   }, []);
 
@@ -344,8 +348,11 @@ export function App() {
         <StatusBar
           job={job}
           onCancel={cancel}
-          cancelTitle={exporting ? 'Stop the export and keep the sprites' : 'Stop the detection run'}
-          cancelDisabledReason={uninterruptible ?? undefined}
+          cancelTitle={
+            exporting
+              ? 'Stop the export — no file is written and no sprite changes'
+              : 'Stop the detection run'
+          }
         />
 
         {error ? (

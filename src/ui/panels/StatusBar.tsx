@@ -23,11 +23,9 @@ export interface StatusBarProps {
   onCancel: () => void;
   /** What Cancel would stop right now, e.g. "Stop the export". */
   cancelTitle?: string;
-  /** Set while the work in flight cannot be interrupted; Cancel says so. */
-  cancelDisabledReason?: string | undefined;
 }
 
-export function StatusBar({ job, onCancel, cancelTitle, cancelDisabledReason }: StatusBarProps) {
+export function StatusBar({ job, onCancel, cancelTitle }: StatusBarProps) {
   const running = job.status === 'running';
   const percent = Math.round(Math.min(1, Math.max(0, job.ratio)) * 100);
   const stageLabel = job.stage ? STAGE_LABEL[job.stage] : null;
@@ -72,14 +70,14 @@ export function StatusBar({ job, onCancel, cancelTitle, cancelDisabledReason }: 
             <div className="progress__fill" style={{ inlineSize: `${percent}%` }} />
           </div>
 
-          {/* A Cancel that cannot cancel is worse than no Cancel: while the
-              archive is being written there is nothing to interrupt, so the
-              button withdraws its affordance and prints why. */}
+          {/* Live for the whole run, every phase of it. Both the pipeline and
+              `core/export/zip` take a cancel signal and check it between units
+              of work, so there is no stretch of a job where this button is
+              present but inert. */}
           <Button
             variant="danger"
             size="sm"
             onClick={onCancel}
-            disabledReason={cancelDisabledReason}
             title={cancelTitle ?? 'Stop the current run'}
           >
             Cancel
