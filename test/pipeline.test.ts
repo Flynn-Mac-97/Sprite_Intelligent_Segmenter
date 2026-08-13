@@ -316,6 +316,256 @@ describe('sliceSprites', () => {
   });
 });
 
+// ── Merge: equivalence with the legacy sweep, and cost at scale ──────────
+
+/**
+ * The pre-migration merge, verbatim, as a test oracle.
+ *
+ * `sliceSprites` now indexes boxes into a grid instead of comparing every pair,
+ * which is a different algorithm reaching the same fixed point. Keeping the
+ * original here lets the two be compared on layouts a hand-written case would
+ * never cover — chains, cascades and boxes that only touch after a merge.
+ */
+function legacyMerge(boxes: Box[], gap: number): Box[] {
+  let changed = true;
+  let rects = boxes.slice();
+
+  while (changed) {
+    changed = false;
+    const next: Box[] = [];
+    const used = new Uint8Array(rects.length);
+
+    for (let i = 0; i < rects.length; i++) {
+      if (used[i]) continue;
+      let r = rects[i];
+      if (!r) continue;
+      for (let j = i + 1; j < rects.length; j++) {
+        if (used[j]) continue;
+        const s = rects[j];
+        if (!s) continue;
+        if (
+          r.x - gap <= s.x + s.width &&
+          r.x + r.width + gap >= s.x &&
+          r.y - gap <= s.y + s.height &&
+          r.y + r.height + gap >= s.y
+        ) {
+          const x1 = Math.min(r.x, s.x);
+          const y1 = Math.min(r.y, s.y);
+          const x2 = Math.max(r.x + r.width, s.x + s.width);
+          const y2 = Math.max(r.y + r.height, s.y + s.height);
+          r = {
+            x: x1,
+            y: y1,
+            width: x2 - x1,
+            height: y2 - y1,
+            pixelCount: r.pixelCount + s.pixelCount,
+          };
+          used[j] = 1;
+          changed = true;
+        }
+      }
+      next.push(r);
+    }
+    rects = next;
+  }
+  return rects;
+}
+
+interface Box {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  pixelCount: number;
+}
+
+function asBoxes(regions: readonly { x: number; y: number; width: number; height: number; pixelCount: number }[]): Box[] {
+  return regions.map((r) => ({
+    x: r.x,
+    y: r.y,
+    width: r.width,
+    height: r.height,
+    pixelCount: r.pixelCount,
+  }));
+}
+
+function canonical(boxes: readonly Box[]): string {
+  return boxes
+    .map((b) => `${b.x},${b.y},${b.width},${b.height},${b.pixelCount}`)
+    .sort()
+    .join(' | ');
+}
+
+/** Deterministic PRNG so a failure is reproducible. */
+function prng(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state * 1664525 + 1013904223) >>> 0;
+    return state / 0x1_0000_0000;
+  };
+}
+
+describe('merge', () => {
+  it('merges a chain transitively, even where the ends never touch', async () => {
+    const image = makeImage(64, 16, [0, 0, 0, 0]);
+    // Three blobs 3 px apart: A reaches B, B reaches C, A never reaches C.
+    fillRect(image, 2, 4, 4, 4, [255, 0, 0, 255]);
+    fillRect(image, 9, 4, 4, 4, [0, 255, 0, 255]);
+    fillRect(image, 16, 4, 4, 4, [0, 0, 255, 255]);
+
+    const regions = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 3, padding: 0 });
+
+    expect(regions).toHaveLength(1);
+    expect(regions[0]).toMatchObject({ x: 2, y: 4, width: 18, height: 4, pixelCount: 48 });
+  });
+
+  it('keeps merging when a union reaches a box neither part could', async () => {
+    const image = makeImage(64, 32, [0, 0, 0, 0]);
+    // A and B merge into a tall box that only then comes within reach of C.
+    fillRect(image, 2, 2, 4, 4, [255, 0, 0, 255]);
+    fillRect(image, 2, 12, 4, 4, [0, 255, 0, 255]);
+    fillRect(image, 9, 8, 4, 4, [0, 0, 255, 255]);
+
+    const gap = 3;
+    const unmerged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
+    const merged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: gap, padding: 0 });
+
+    expect(unmerged).toHaveLength(3);
+    expect(canonical(asBoxes(merged))).toBe(canonical(legacyMerge(asBoxes(unmerged), gap)));
+    expect(merged).toHaveLength(1);
+  });
+
+  it('matches the legacy sweep across randomised layouts', async () => {
+    for (let seed = 1; seed <= 12; seed++) {
+      const random = prng(seed * 7919);
+      const image = makeImage(96, 96, [0, 0, 0, 0]);
+      for (let blob = 0; blob < 40; blob++) {
+        const x = Math.floor(random() * 88);
+        const y = Math.floor(random() * 88);
+        const size = 2 + Math.floor(random() * 6);
+        fillRect(image, x, y, Math.min(size, 96 - x), Math.min(size, 96 - y), [255, 0, 0, 255]);
+      }
+
+      const gap = 1 + (seed % 5);
+      const unmerged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
+      const merged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: gap, padding: 0 });
+
+      expect(canonical(asBoxes(merged)), `seed ${seed}, gap ${gap}`).toBe(
+        canonical(legacyMerge(asBoxes(unmerged), gap)),
+      );
+    }
+  });
+
+  it('handles a box that spans more grid cells than it is worth indexing', async () => {
+    // A staircase across the sheet is one connected component whose bounding box
+    // covers everything, among thousands of tiny ones. The tiny boxes drive the
+    // cell size down, so the staircase spans ~16 000 cells and takes the
+    // oversized path — compared linearly instead of being indexed cell by cell.
+    const side = 512;
+    const image = makeImage(side, side, [0, 0, 0, 0]);
+    for (let y = 0; y + 2 <= side; y += 8) {
+      for (let x = 0; x + 2 <= side; x += 8) fillRect(image, x, y, 2, 2, [255, 40, 40, 255]);
+    }
+    // 4-connected, so the diagonal needs the extra pixel to stay one component.
+    for (let i = 0; i + 1 < side; i++) {
+      setPixel(image, i, i, [40, 255, 40, 255]);
+      setPixel(image, i + 1, i, [40, 255, 40, 255]);
+    }
+
+    const gap = 1;
+    const unmerged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
+    const merged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: gap, padding: 0 });
+
+    // The staircase really is the full-sheet box that forces the oversized path.
+    expect(unmerged.some((r) => r.width >= side - 1 && r.height >= side - 1)).toBe(true);
+    expect(unmerged.length).toBeGreaterThan(1000);
+    expect(canonical(asBoxes(merged))).toBe(canonical(legacyMerge(asBoxes(unmerged), gap)));
+  });
+});
+
+/**
+ * A sheet that produces tens of thousands of components.
+ *
+ * The 4096² reference sheet spaces its frames far enough apart that nothing
+ * coalesces, so it never exercised the merge sweep — which ran anyway, over
+ * every pair, and was the slowest thing in the pipeline at scale. This is the
+ * shape that catches it: many small components, none of which merge.
+ */
+function noisySheet(side: number, pitch: number): PixelBuffer {
+  const image = makeImage(side, side, [0, 0, 0, 0]);
+  for (let y = 0; y + 2 <= side; y += pitch) {
+    for (let x = 0; x + 2 <= side; x += pitch) {
+      fillRect(image, x, y, 2, 2, [255, 40, 40, 255]);
+    }
+  }
+  return image;
+}
+
+describe('high component counts', () => {
+  const SIDE = 2048;
+  const PITCH = 8;
+  const EXPECTED = (SIDE / PITCH) * (SIDE / PITCH); // 65 536 components
+
+  it('stays banded when the sheet yields tens of thousands of components', async () => {
+    const image = noisySheet(SIDE, PITCH);
+
+    const ticks: number[] = [];
+    const started = Date.now();
+    const regions = await sliceSprites(
+      image,
+      { minSpriteSize: 4, mergeGap: 4, padding: 0 },
+      { onProgress: () => ticks.push(Date.now()) },
+    );
+    const finished = Date.now();
+
+    expect(regions).toHaveLength(EXPECTED);
+
+    // The blobs are 6 px apart, so none merge — but the sweep still has to look
+    // at all 65 536 of them. Comparing every pair is ~2 G comparisons in one
+    // unbroken block (measured at 4.4 s); the widest gap between progress ticks
+    // is what catches it. TARGET.md's limit is 500 ms, and the measured gap
+    // with banding is around 20 ms, so this discriminates rather than just
+    // restating the contract.
+    let widest = 0;
+    let previous = started;
+    for (const tick of ticks) {
+      if (tick - previous > widest) widest = tick - previous;
+      previous = tick;
+    }
+    widest = Math.max(widest, finished - previous);
+
+    expect(widest).toBeLessThan(500);
+    // Measured at ~300 ms here; comparing every pair spends 4.4 s in the merge
+    // alone. The bound is loose enough for a slow machine and still well clear
+    // of quadratic behaviour.
+    expect(finished - started).toBeLessThan(3000);
+  });
+
+  it('cancels mid-merge rather than finishing the sweep', async () => {
+    const image = noisySheet(SIDE, PITCH);
+    const signal = { cancelled: false };
+    let error: unknown;
+
+    try {
+      await sliceSprites(
+        image,
+        { minSpriteSize: 4, mergeGap: 4, padding: 0 },
+        {
+          signal,
+          // Flip only once the walk is done and the merge is under way.
+          onProgress: (ratio) => {
+            if (ratio > 0.92) signal.cancelled = true;
+          },
+        },
+      );
+    } catch (caught) {
+      error = caught;
+    }
+
+    expect(isCancelled(error)).toBe(true);
+  });
+});
+
 describe('isUniformGrid', () => {
   it('detects equal-sized frames', () => {
     expect(isUniformGrid([
