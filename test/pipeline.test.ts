@@ -100,6 +100,46 @@ describe('sampleBackgroundColor', () => {
     const image = makeImage(1, 1, [12, 34, 56, 255]);
     expect(sampleBackgroundColor(image)).toEqual({ r: 12, g: 34, b: 56 });
   });
+
+  it('returns a colour that is actually on the sheet when sprites hold two corners', () => {
+    // Per-channel medians of a multi-modal sample are not a colour: with two
+    // opposite corners covered, each channel's median came from a different
+    // corner and the result existed nowhere on the sheet.
+    const background: Rgba = [26, 28, 34, 255];
+    const image = makeImage(160, 120, background);
+    fillRect(image, 0, 0, 40, 40, [214, 92, 60, 255]); // top-left
+    fillRect(image, 120, 80, 40, 40, [60, 168, 214, 255]); // bottom-right
+
+    const sampled = sampleBackgroundColor(image);
+    expect(sampled).toEqual({ r: 26, g: 28, b: 34 });
+
+    // The invariant, stated directly: the sampled colour must sit on a real
+    // pixel of the sheet, not between two of them.
+    let found = false;
+    for (let i = 0; i < image.data.length && !found; i += 4) {
+      found =
+        image.data[i] === sampled.r &&
+        image.data[i + 1] === sampled.g &&
+        image.data[i + 2] === sampled.b;
+    }
+    expect(found).toBe(true);
+  });
+
+  it('removes the background of a sheet whose sprites hold two corners', async () => {
+    const image = makeImage(160, 120, [26, 28, 34, 255]);
+    fillRect(image, 0, 0, 40, 40, [214, 92, 60, 255]);
+    fillRect(image, 120, 80, 40, 40, [60, 168, 214, 255]);
+    fillRect(image, 66, 46, 28, 28, [120, 200, 90, 255]);
+
+    const cleaned = await removeBackground(image, { tolerance: 30, ...NO_TRIM });
+    const regions = await sliceSprites(cleaned, { minSpriteSize: 64, mergeGap: 4, padding: 2 });
+
+    // Background gone, sprites kept, and three sprites rather than one
+    // whole-sheet region that no in-app edit could recover.
+    expect(alphaAt(cleaned, 80, 20)).toBe(0);
+    expect(alphaAt(cleaned, 20, 20)).toBe(255);
+    expect(regions).toHaveLength(3);
+  });
 });
 
 describe('removeBackground', () => {
@@ -319,56 +359,61 @@ describe('sliceSprites', () => {
 // ── Merge: equivalence with the legacy sweep, and cost at scale ──────────
 
 /**
- * The pre-migration merge, verbatim, as a test oracle.
+ * Brute-force oracle for the merge rule: group boxes by the transitive closure
+ * of *pairwise* adjacency, measured on original geometry, then union each group.
  *
- * `sliceSprites` now indexes boxes into a grid instead of comparing every pair,
- * which is a different algorithm reaching the same fixed point. Keeping the
- * original here lets the two be compared on layouts a hand-written case would
- * never cover — chains, cascades and boxes that only touch after a merge.
+ * This deliberately replaces the pre-migration sweep, which tested each
+ * candidate against the accumulating union rectangle and so chained proximity
+ * through empty space. Grouping and geometry are computed here in the most
+ * obvious O(n²) way, so the grid index in `sliceSprites` is checked against a
+ * definition rather than against a second copy of itself.
  */
-function legacyMerge(boxes: Box[], gap: number): Box[] {
-  let changed = true;
-  let rects = boxes.slice();
+function pairwiseMerge(boxes: Box[], gap: number): Box[] {
+  const parent = boxes.map((_, index) => index);
+  const find = (index: number): number => {
+    let root = index;
+    while (parent[root] !== root) root = parent[root] ?? root;
+    return root;
+  };
 
-  while (changed) {
-    changed = false;
-    const next: Box[] = [];
-    const used = new Uint8Array(rects.length);
-
-    for (let i = 0; i < rects.length; i++) {
-      if (used[i]) continue;
-      let r = rects[i];
-      if (!r) continue;
-      for (let j = i + 1; j < rects.length; j++) {
-        if (used[j]) continue;
-        const s = rects[j];
-        if (!s) continue;
-        if (
-          r.x - gap <= s.x + s.width &&
-          r.x + r.width + gap >= s.x &&
-          r.y - gap <= s.y + s.height &&
-          r.y + r.height + gap >= s.y
-        ) {
-          const x1 = Math.min(r.x, s.x);
-          const y1 = Math.min(r.y, s.y);
-          const x2 = Math.max(r.x + r.width, s.x + s.width);
-          const y2 = Math.max(r.y + r.height, s.y + s.height);
-          r = {
-            x: x1,
-            y: y1,
-            width: x2 - x1,
-            height: y2 - y1,
-            pixelCount: r.pixelCount + s.pixelCount,
-          };
-          used[j] = 1;
-          changed = true;
-        }
-      }
-      next.push(r);
+  for (let a = 0; a < boxes.length; a++) {
+    for (let b = a + 1; b < boxes.length; b++) {
+      const one = boxes[a];
+      const two = boxes[b];
+      if (!one || !two) continue;
+      const apart =
+        one.x - gap > two.x + two.width ||
+        two.x - gap > one.x + one.width ||
+        one.y - gap > two.y + two.height ||
+        two.y - gap > one.y + one.height;
+      if (apart) continue;
+      const rootA = find(a);
+      const rootB = find(b);
+      if (rootA !== rootB) parent[rootB] = rootA;
     }
-    rects = next;
   }
-  return rects;
+
+  const byGroup = new Map<number, Box>();
+  for (let index = 0; index < boxes.length; index++) {
+    const box = boxes[index];
+    if (!box) continue;
+    const root = find(index);
+    const target = byGroup.get(root);
+    if (!target) {
+      byGroup.set(root, { ...box });
+      continue;
+    }
+    const x1 = Math.min(target.x, box.x);
+    const y1 = Math.min(target.y, box.y);
+    const x2 = Math.max(target.x + target.width, box.x + box.width);
+    const y2 = Math.max(target.y + target.height, box.y + box.height);
+    target.x = x1;
+    target.y = y1;
+    target.width = x2 - x1;
+    target.height = y2 - y1;
+    target.pixelCount += box.pixelCount;
+  }
+  return [...byGroup.values()];
 }
 
 interface Box {
@@ -419,20 +464,52 @@ describe('merge', () => {
     expect(regions[0]).toMatchObject({ x: 2, y: 4, width: 18, height: 4, pixelCount: 48 });
   });
 
-  it('keeps merging when a union reaches a box neither part could', async () => {
-    const image = makeImage(64, 32, [0, 0, 0, 0]);
-    // A and B merge into a tall box that only then comes within reach of C.
-    fillRect(image, 2, 2, 4, 4, [255, 0, 0, 255]);
-    fillRect(image, 2, 12, 4, 4, [0, 255, 0, 255]);
-    fillRect(image, 9, 8, 4, 4, [0, 0, 255, 255]);
+  it('does not let a union reach a box that neither part could', async () => {
+    // A horizontal bar and a vertical bar, within the gap of each other, form
+    // an L. Their union is a square whose empty corner holds C — so C is well
+    // inside the union's bounding box while being 12 px from either bar. The
+    // published rule is proximity between regions, so C stays its own sprite.
+    // This is the shape `large-1024.png` produces, in miniature.
+    const image = makeImage(32, 32, [0, 0, 0, 0]);
+    fillRect(image, 0, 0, 20, 4, [255, 0, 0, 255]); // A: x 0–19, y 0–3
+    fillRect(image, 0, 6, 4, 14, [0, 255, 0, 255]); // B: x 0–3,  y 6–19
+    fillRect(image, 16, 16, 4, 4, [0, 0, 255, 255]); // C: x 16–19, y 16–19
 
-    const gap = 3;
+    const gap = 2;
     const unmerged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: 0, padding: 0 });
     const merged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: gap, padding: 0 });
 
     expect(unmerged).toHaveLength(3);
-    expect(canonical(asBoxes(merged))).toBe(canonical(legacyMerge(asBoxes(unmerged), gap)));
-    expect(merged).toHaveLength(1);
+    expect(merged).toHaveLength(2);
+    expect(canonical(asBoxes(merged))).toBe(canonical(pairwiseMerge(asBoxes(unmerged), gap)));
+    // A+B fused into the L's bounding box; C untouched inside its empty corner.
+    expect(canonical(asBoxes(merged))).toContain('16,16,4,4,16');
+  });
+
+  it('chains A–B–C only where B genuinely bridges them', async () => {
+    // A–B and B–C are each within the gap; A–C are far apart. With B present
+    // all three are one sprite; remove B and A and C must not fuse.
+    const gap = 4;
+    const withBridge = makeImage(64, 16, [0, 0, 0, 0]);
+    fillRect(withBridge, 2, 4, 4, 4, [255, 0, 0, 255]); // A: x 2–5
+    fillRect(withBridge, 9, 4, 4, 4, [0, 255, 0, 255]); // B: x 9–12
+    fillRect(withBridge, 16, 4, 4, 4, [0, 0, 255, 255]); // C: x 16–19
+
+    const bridged = await sliceSprites(withBridge, { minSpriteSize: 4, mergeGap: gap, padding: 0 });
+    expect(bridged).toHaveLength(1);
+    expect(bridged[0]).toMatchObject({ x: 2, y: 4, width: 18, height: 4 });
+
+    // Same A and C, no B: 10 px of empty space, far outside a 4 px gap.
+    const withoutBridge = makeImage(64, 16, [0, 0, 0, 0]);
+    fillRect(withoutBridge, 2, 4, 4, 4, [255, 0, 0, 255]);
+    fillRect(withoutBridge, 16, 4, 4, 4, [0, 0, 255, 255]);
+
+    const unbridged = await sliceSprites(withoutBridge, {
+      minSpriteSize: 4,
+      mergeGap: gap,
+      padding: 0,
+    });
+    expect(unbridged).toHaveLength(2);
   });
 
   it('matches the legacy sweep across randomised layouts', async () => {
@@ -451,7 +528,7 @@ describe('merge', () => {
       const merged = await sliceSprites(image, { minSpriteSize: 4, mergeGap: gap, padding: 0 });
 
       expect(canonical(asBoxes(merged)), `seed ${seed}, gap ${gap}`).toBe(
-        canonical(legacyMerge(asBoxes(unmerged), gap)),
+        canonical(pairwiseMerge(asBoxes(unmerged), gap)),
       );
     }
   });
@@ -479,7 +556,7 @@ describe('merge', () => {
     // The staircase really is the full-sheet box that forces the oversized path.
     expect(unmerged.some((r) => r.width >= side - 1 && r.height >= side - 1)).toBe(true);
     expect(unmerged.length).toBeGreaterThan(1000);
-    expect(canonical(asBoxes(merged))).toBe(canonical(legacyMerge(asBoxes(unmerged), gap)));
+    expect(canonical(asBoxes(merged))).toBe(canonical(pairwiseMerge(asBoxes(unmerged), gap)));
   });
 });
 

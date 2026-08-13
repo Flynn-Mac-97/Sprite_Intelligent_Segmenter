@@ -258,42 +258,22 @@ function withinGap(a: Box, b: Box, gap: number): boolean {
 }
 
 /**
- * Merge boxes whose gap-expanded bounds reach each other, repeating until no
- * merge is left to make.
+ * Group boxes that are within `gap` of each other and return one box per group.
  *
- * The legacy sweep compared every surviving box against every other and
- * repeated that until a sweep changed nothing — O(n²) per sweep. That is free
- * on a sheet of 256 frames and ruinous on one of 42 000, where it was measured
- * at 4 s inside this function with a 3.5 s gap between progress ticks. The
- * reference fixture spaces its frames "well outside any sane merge gap", so the
- * benchmark never entered the loop that mattered.
+ * Adjacency is decided **between two original boxes**, and grouping is the
+ * transitive closure of that relation — A and C end up together only when some
+ * B is genuinely within `gap` of both. The legacy sweep instead tested each
+ * candidate against the accumulating union rectangle, so a chain of merges grew
+ * a box that then swallowed shapes near none of the originals: on
+ * `large-1024.png` one 266×356 region held six clusters up to 300 px apart,
+ * which no in-app edit can undo. The published rule is proximity between
+ * regions, not proximity to whatever a merge has grown into.
  *
- * Boxes are bucketed into a uniform grid instead, so each is only tested
- * against boxes sharing one of its cells. The result is unchanged: a union is
- * never smaller than its parts, so merging is monotone and the fixed point is
- * independent of the order pairs are visited.
+ * Boxes are bucketed into a uniform grid so each is only tested against boxes
+ * sharing one of its cells: the legacy all-pairs sweep cost 1.8 s on a sheet of
+ * 42 000 components, with a 3.5 s gap between progress ticks.
  */
-async function mergeNearby(boxes: Box[], gap: number, context?: PassContext): Promise<Box[]> {
-  let rects = boxes;
-  // Every sweep that changes anything strictly reduces the count, so this
-  // terminates in at most `boxes.length` sweeps and in practice one or two.
-  // Each sweep is given half the progress that is left, which keeps the ratio
-  // monotonic without needing to know the sweep count up front.
-  let start = 0;
-  for (;;) {
-    const end = start + (1 - start) / 2;
-    const merged = await mergeSweep(rects, gap, subContext(context, start, end));
-    start = end;
-    if (merged.length === rects.length) {
-      context?.onProgress?.(1);
-      return merged;
-    }
-    rects = merged;
-  }
-}
-
-/** One grid-indexed pass: union everything that touches, then rebuild boxes. */
-async function mergeSweep(rects: Box[], gap: number, context?: PassContext): Promise<Box[]> {
+async function mergeNearby(rects: Box[], gap: number, context?: PassContext): Promise<Box[]> {
   // Cell size follows the boxes actually present, so buckets stay near-empty
   // whatever scale the sheet is drawn at.
   let extent = 0;

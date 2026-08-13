@@ -13,40 +13,109 @@ import {
   yieldToHost,
 } from '../imageOps';
 
-/** Samples the background colour from the four corner patches of an image using median. */
+/**
+ * Colours further apart than this are treated as different surfaces when
+ * picking the modal background. Comfortably above JPEG speckle on a flat
+ * background, comfortably below the distance from a background to a sprite.
+ */
+const CLUSTER_RADIUS_SQ = 32 * 32;
+
+/**
+ * Samples the background colour from the border of an image.
+ *
+ * The legacy version medianed the four corner patches *per channel*, which is
+ * only a colour when the samples are unimodal. On a sheet whose sprites reach
+ * two opposite corners each channel's median came from a different corner, and
+ * the result was a colour present nowhere on the sheet — rgb(126,92,76) for a
+ * sheet whose background is rgb(26,28,34). Every flood-fill seed then failed
+ * its own tolerance test and nothing was erased at all.
+ *
+ * So: gather the border, group the samples by colour, and median the largest
+ * group. On a sheet whose border is one surface every sample lands in one
+ * group and the result is identical to the legacy median, which is why the
+ * tuned behaviour on ordinary sheets is unchanged. When the border holds more
+ * than one surface, the modal one wins instead of the average of all of them.
+ */
 export function sampleBackgroundColor(image: PixelBuffer): RgbColor {
   const { data, width, height } = image;
+  if (width <= 0 || height <= 0) return { r: 255, g: 255, b: 255 };
+
+  const samples: [number, number, number][] = [];
+  const sample = (x: number, y: number): void => {
+    if (x < 0 || x >= width || y < 0 || y >= height) return;
+    const i = (y * width + x) * 4;
+    samples.push([data[i] ?? 255, data[i + 1] ?? 255, data[i + 2] ?? 255]);
+  };
+
+  // Corner patches, as before — clamped, because the legacy version indexed
+  // outside the buffer on images smaller than the patch and read pure white.
   const patchSize = Math.max(2, Math.min(6, Math.floor(Math.min(width, height) / 20)));
-  // Corner origins are clamped to the buffer. The legacy version indexed
-  // negative offsets on images narrower than the patch and silently sampled
-  // pure white; every image at or above the patch size is unaffected.
   const maxX = Math.max(0, width - patchSize);
   const maxY = Math.max(0, height - patchSize);
-  const corners: [number, number][] = [
+  for (const [cx, cy] of [
     [0, 0],
     [maxX, 0],
     [0, maxY],
     [maxX, maxY],
-  ];
-
-  const samples: [number, number, number][] = [];
-  for (const [cx, cy] of corners) {
+  ] as [number, number][]) {
     for (let dy = 0; dy < patchSize; dy++) {
-      const y = cy + dy;
-      if (y >= height) break;
-      for (let dx = 0; dx < patchSize; dx++) {
-        const x = cx + dx;
-        if (x >= width) break;
-        const i = (y * width + x) * 4;
-        samples.push([data[i] ?? 255, data[i + 1] ?? 255, data[i + 2] ?? 255]);
-      }
+      for (let dx = 0; dx < patchSize; dx++) sample(cx + dx, cy + dy);
     }
   }
 
-  const rs = samples.map((s) => s[0]).sort((a, b) => a - b);
-  const gs = samples.map((s) => s[1]).sort((a, b) => a - b);
-  const bs = samples.map((s) => s[2]).sort((a, b) => a - b);
-  const mid = Math.floor(samples.length / 2);
+  // …plus the rest of the border ring. Corners alone are four guesses; a sprite
+  // parked on two of them outvotes the background.
+  const stride = Math.max(1, Math.floor(Math.max(width, height) / 64));
+  for (let x = 0; x < width; x += stride) {
+    sample(x, 0);
+    sample(x, height - 1);
+  }
+  for (let y = 0; y < height; y += stride) {
+    sample(0, y);
+    sample(width - 1, y);
+  }
+
+  return modalColour(samples);
+}
+
+/** Median of the largest group of mutually close samples. */
+function modalColour(samples: readonly [number, number, number][]): RgbColor {
+  if (samples.length === 0) return { r: 255, g: 255, b: 255 };
+
+  // Densest sample first: the one with the most neighbours inside the radius.
+  // Ties keep the earliest, so the result stays deterministic.
+  let bestIndex = 0;
+  let bestCount = -1;
+  for (let i = 0; i < samples.length; i++) {
+    const a = samples[i];
+    if (!a) continue;
+    let count = 0;
+    for (let j = 0; j < samples.length; j++) {
+      const b = samples[j];
+      if (!b) continue;
+      const dr = a[0] - b[0];
+      const dg = a[1] - b[1];
+      const db = a[2] - b[2];
+      if (dr * dr + dg * dg + db * db <= CLUSTER_RADIUS_SQ) count++;
+    }
+    if (count > bestCount) {
+      bestCount = count;
+      bestIndex = i;
+    }
+  }
+
+  const centre = samples[bestIndex] ?? [255, 255, 255];
+  const members = samples.filter((s) => {
+    const dr = s[0] - centre[0];
+    const dg = s[1] - centre[1];
+    const db = s[2] - centre[2];
+    return dr * dr + dg * dg + db * db <= CLUSTER_RADIUS_SQ;
+  });
+
+  const rs = members.map((s) => s[0]).sort((a, b) => a - b);
+  const gs = members.map((s) => s[1]).sort((a, b) => a - b);
+  const bs = members.map((s) => s[2]).sort((a, b) => a - b);
+  const mid = Math.floor(members.length / 2);
   return { r: rs[mid] ?? 255, g: gs[mid] ?? 255, b: bs[mid] ?? 255 };
 }
 
