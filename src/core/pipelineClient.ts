@@ -1,0 +1,160 @@
+/**
+ * Main-thread client for the pipeline worker.
+ *
+ * The UI never runs a pixel loop: it hands over an `ImageBitmap`, streams
+ * progress, and can cancel. One job is in flight at a time — starting a new
+ * analysis cancels the previous one, and `cancel()` settles the promise
+ * immediately rather than waiting for the worker to notice (TARGET.md
+ * outcome 2: cancel effective within 200 ms).
+ */
+
+import type {
+  AnalyzeRequest,
+  AnalyzeResult,
+  CancelRequest,
+  PipelineStage,
+  ProcessingOptions,
+  WorkerResponse,
+} from './contracts';
+
+export interface AnalyzeProgress {
+  stage: PipelineStage;
+  /** 0–1 across the whole job, monotonically non-decreasing. */
+  ratio: number;
+}
+
+export interface AnalyzeHandle {
+  /** Resolves with the worker result, or rejects with an `AbortError`. */
+  result: Promise<AnalyzeResult>;
+  cancel(): void;
+}
+
+interface PendingJob {
+  id: string;
+  resolve: (value: AnalyzeResult) => void;
+  reject: (reason: unknown) => void;
+  onProgress: (progress: AnalyzeProgress) => void;
+  lastRatio: number;
+}
+
+let worker: Worker | null = null;
+let pending: PendingJob | null = null;
+let jobCounter = 0;
+
+/**
+ * Starts an analysis. The bitmap is *not* transferred, so the caller keeps a
+ * usable copy for re-runs and for drawing the untouched source; every bitmap
+ * coming back the other way is transferred.
+ */
+export function analyze(
+  bitmap: ImageBitmap,
+  options: ProcessingOptions,
+  onProgress: (progress: AnalyzeProgress) => void,
+): AnalyzeHandle {
+  const jobId = `job-${++jobCounter}-${Date.now().toString(36)}`;
+
+  // Only one job at a time: the previous one loses its claim on the worker.
+  abortPending();
+
+  const instance = ensureWorker();
+
+  let resolve!: (value: AnalyzeResult) => void;
+  let reject!: (reason: unknown) => void;
+  const result = new Promise<AnalyzeResult>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+
+  pending = { id: jobId, resolve, reject, onProgress, lastRatio: 0 };
+
+  const request: AnalyzeRequest = { type: 'analyze', jobId, bitmap, options };
+  instance.postMessage(request);
+
+  return {
+    result,
+    cancel: () => {
+      if (pending?.id === jobId) abortPending();
+    },
+  };
+}
+
+/** Terminates the worker and rejects anything in flight. Safe to call twice. */
+export function disposePipelineWorker(): void {
+  abortPending();
+  worker?.terminate();
+  worker = null;
+}
+
+function ensureWorker(): Worker {
+  if (worker) return worker;
+  const instance = new Worker(new URL('./pipeline.worker.ts', import.meta.url), {
+    type: 'module',
+  });
+  instance.onmessage = (event: MessageEvent<WorkerResponse>) => handleMessage(event.data);
+  instance.onerror = (event: ErrorEvent) => {
+    const job = pending;
+    pending = null;
+    // A worker that threw at the top level will not recover; rebuild it lazily.
+    instance.terminate();
+    if (worker === instance) worker = null;
+    job?.reject(new Error(event.message || 'Pipeline worker failed.'));
+  };
+  worker = instance;
+  return instance;
+}
+
+function handleMessage(message: WorkerResponse): void {
+  const job = pending;
+  if (!job || job.id !== message.jobId) {
+    discard(message);
+    return;
+  }
+
+  switch (message.type) {
+    case 'progress': {
+      // Defensive: the UI should never see a ratio go backwards.
+      const ratio = Math.max(job.lastRatio, Math.min(1, message.ratio));
+      job.lastRatio = ratio;
+      job.onProgress({ stage: message.stage, ratio });
+      return;
+    }
+    case 'result':
+      pending = null;
+      job.resolve(message);
+      return;
+    case 'cancelled':
+      pending = null;
+      job.reject(abortError());
+      return;
+    case 'error':
+      pending = null;
+      job.reject(new Error(message.message));
+      return;
+  }
+}
+
+/** Rejects the in-flight job now and tells the worker to stop burning cycles. */
+function abortPending(): void {
+  const job = pending;
+  if (!job) return;
+  pending = null;
+  job.reject(abortError());
+  const cancel: CancelRequest = { type: 'cancel', jobId: job.id };
+  worker?.postMessage(cancel);
+}
+
+/** A result that arrived after its job was abandoned still owns GPU memory. */
+function discard(message: WorkerResponse): void {
+  if (message.type !== 'result') return;
+  for (const crop of message.crops) crop.close();
+  message.preview.close();
+}
+
+function abortError(): Error {
+  if (typeof DOMException !== 'undefined') {
+    return new DOMException('Analysis cancelled', 'AbortError');
+  }
+  const error = new Error('Analysis cancelled');
+  error.name = 'AbortError';
+  return error;
+}
