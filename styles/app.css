@@ -196,8 +196,24 @@ kbd {
   }
 }
 
-/* Short windows stop pinning the app to the viewport and let the page scroll,
-   rather than squeezing every panel into nothing. */
+/* Short or narrow windows stop pinning the app to the viewport and let the
+   *page* scroll, rather than squeezing every panel into nothing.
+ *
+ * The page is then the ONLY scroller. The previous version capped the canvas
+ * and the sprite list at `max-block-size: 60vh` each, which put two nested
+ * scrollers inside a scrolling page: at any window under 1000 px — an ordinary
+ * half-screen review posture — the wheel was captured by whichever panel the
+ * pointer happened to be over, and neither panel could show its content. The
+ * cap is now a floor: `min-block-size` guarantees each panel a useful height
+ * and the `overflow: visible` above lets everything past it flow into the page.
+ *
+ * `.sprite-grid` also drops to `overflow-y: visible`, which `SpriteGrid` reads
+ * back to switch its virtualizer to page windowing — without that, a grid that
+ * is as tall as its own content mounts every card.
+ *
+ * The two panel overrides live beside `.canvas-scroll` and `.sprite-grid`
+ * further down rather than here: at equal specificity the *later* rule wins,
+ * and both of those base rules are declared after this block. */
 @media (max-height: 620px), (max-width: 1000px) {
   html,
   body,
@@ -213,14 +229,6 @@ kbd {
   .layout__main {
     min-block-size: auto;
     overflow: visible;
-  }
-
-  .canvas-scroll {
-    max-block-size: 60vh;
-  }
-
-  .sprite-grid {
-    max-block-size: 60vh;
   }
 }
 
@@ -272,6 +280,20 @@ kbd {
 .btn--primary:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
+}
+
+/* "This is the one to press now", without a second filled accent on screen.
+   Re-run detection wears this while the settings and the pixels disagree: an
+   accent boundary and an accent label, the same surface as every other button.
+   Accent as a *fill* stays on Export alone. */
+.btn[data-attention='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: var(--font-weight-bold);
+}
+
+.btn[data-attention='true']:hover {
+  background: var(--accent-wash);
 }
 
 .btn--danger {
@@ -423,13 +445,43 @@ kbd {
   color: var(--text-secondary);
 }
 
+/* Two bugs lived in `display: none` here.
+ *
+ * A `display: none` node is not in the accessibility tree, so the
+ * `aria-describedby` every field in `primitives/Fields.tsx` sets pointed at
+ * nothing: nine detection fields and three generation fields had no reachable
+ * explanation at all. This is a clipped visually-hidden instead — the node
+ * stays rendered, stays in the tree, and the description resolves.
+ *
+ * And revealing it on hover re-flowed the whole options column: hovering field
+ * one pushed fields two to nine down while the pointer was still travelling
+ * toward them. The slot is now permanent (one line of its own type), so
+ * nothing moves. Help longer than that line overflows *over* the gap below on
+ * its own raised plate rather than pushing it, and never takes the pointer. */
+.field__help {
+  position: relative;
+  /* Exactly one line of the note's own type, always. */
+  block-size: calc(var(--font-size-xs) * var(--line-height-normal));
+}
+
 .field__note[data-kind='help'] {
-  display: none;
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline: 0;
+  z-index: 1;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) var(--ease-standard);
 }
 
 .field:hover .field__note[data-kind='help'],
 .field:focus-within .field__note[data-kind='help'] {
-  display: block;
+  opacity: 1;
+  padding-inline: var(--space-1);
+  margin-inline: calc(var(--space-1) * -1);
+  background: var(--surface-raised);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow-sm);
 }
 
 .field[data-disabled='true'] .field__value,
@@ -463,13 +515,16 @@ kbd {
   border: var(--border-width) solid var(--border-strong);
 }
 
+/* Neutral, not accent: five sliders painted with `--accent` put five filled
+   accent objects on screen beside the one control the accent is reserved for.
+   A grip does not need a colour to read as a grip. */
 .field__range::-webkit-slider-thumb {
   appearance: none;
   inline-size: 14px;
   block-size: 14px;
   margin-block-start: -6px;
   border-radius: var(--radius-pill);
-  background: var(--accent);
+  background: var(--text-primary);
   border: var(--border-width-thick) solid var(--surface-raised);
   box-shadow: var(--shadow-sm);
 }
@@ -478,7 +533,7 @@ kbd {
   inline-size: 14px;
   block-size: 14px;
   border-radius: var(--radius-pill);
-  background: var(--accent);
+  background: var(--text-primary);
   border: var(--border-width-thick) solid var(--surface-raised);
 }
 
@@ -766,6 +821,13 @@ kbd {
   background-size: var(--preview-checker-size-sm) var(--preview-checker-size-sm);
 }
 
+/* Same rule as `.canvas-frame[data-fine-checker]`: past 4× a source pixel is
+   big enough to swallow a whole 16 px checker cell, which is exactly when the
+   checker stops answering "is this pixel transparent?". */
+.viewer__body[data-fine-checker] {
+  --preview-checker-size: var(--preview-checker-size-sm);
+}
+
 /* ── Workspace ─────────────────────────────────────────────────────────── */
 .surface-picker {
   display: flex;
@@ -823,15 +885,40 @@ kbd {
 }
 
 /* Scroll container: takes the height the panel has left, and the full width,
-   so "Fit" has a real box to fit into. It is measured by `WorkspacePanel`. */
+   so "Fit" has a real box to fit into. It is measured by `WorkspacePanel`.
+ *
+ * It is also the *bed* the artboard sits on — a sunken surface, with the sheet
+ * centred in it. A fitted sheet used to be jammed into the top-left corner with
+ * all the slack piled at the bottom right and nothing marking where the sheet
+ * ended.
+ *
+ * `safe` is load-bearing, not decoration. Plain `place-content: center` puts
+ * the overflow of an oversized item outside the scrollable region: measured at
+ * 8× on a 1024² sheet, `scrollWidth` was 4426 of 8192 px and `scrollLeft = 0`
+ * still left the sheet's own left edge 3765 px off screen — half the artwork
+ * unreachable by scroll, pan or keyboard. `safe center` centres while the sheet
+ * fits and falls back to `start` the moment it does not, so every pixel stays
+ * reachable (measured: 8192 of 8192 px, top-left at 0,0). */
 .canvas-scroll {
-  display: block;
+  display: grid;
+  place-content: safe center;
   flex: 1;
   min-block-size: 220px;
   inline-size: 100%;
   overflow: auto;
+  background: var(--surface-sunken);
   border-radius: var(--radius-md);
   border: var(--border-width) solid var(--border-subtle);
+}
+
+/* Narrow or short: the page is the scroller (see the media query near the top).
+   A floor, not a ceiling — the 60vh *cap* this replaces made the canvas a
+   nested scroller inside a scrolling page. */
+@media (max-height: 620px), (max-width: 1000px) {
+  .canvas-scroll {
+    min-block-size: 60vh;
+    max-block-size: none;
+  }
 }
 
 .canvas-scroll[data-panning] {
@@ -841,10 +928,26 @@ kbd {
 /* Positioning context for the region overlay, sized by the canvas alone — so
    `inset: 0` on the layer is exactly the canvas box at any zoom. `max-content`
    rather than `fit-content`: the canvas now carries an explicit pixel size and
-   the frame must hug it, never clamp it to the scroller. */
+   the frame must hug it, never clamp it to the scroller.
+ *
+ * It is also the artboard rect. Every pixel editor draws it, because "is this
+ * transparent, or is it off the edge of the sheet?" is a question the operator
+ * asks constantly. The outline is `--border-strong` (4.63:1 dark, 3.41:1 light
+ * against the bed it sits on) and the shadow lifts the sheet off that bed. */
 .canvas-frame {
   position: relative;
   inline-size: max-content;
+  outline: var(--border-width) solid var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+
+/* From 4× a source pixel is at least 4 screen pixels, so a 16 px checker cell
+   is fewer than four cells per pixel and a single transparent pixel can land
+   inside one flat cell — the one reading the checker exists to give. Halving
+   the cell doubles the tones behind every source pixel. Same threshold as the
+   pixel grid, so one zoom level turns on both pixel-level readings. */
+.canvas-frame[data-fine-checker] {
+  --preview-checker-size: var(--preview-checker-size-sm);
 }
 
 /* Pixels produced by options the user has since changed. */
@@ -883,11 +986,13 @@ kbd {
   gap: var(--space-1);
 }
 
+/* Wide enough for the longest label it can carry (`Fit (174%)`), so stepping
+   between `1×` and a fitted percentage never shifts the buttons either side. */
 .zoom__value {
   font-family: var(--font-mono);
   font-size: var(--font-size-xs);
   color: var(--text-primary);
-  min-inline-size: 4ch;
+  min-inline-size: 10ch;
   text-align: center;
 }
 
@@ -1090,6 +1195,17 @@ kbd {
   min-block-size: 160px;
   overflow-y: auto;
   padding-inline-end: var(--space-1);
+}
+
+/* Narrow or short: the grid stops being a scroll container and flows into the
+   page, so there is one scroller instead of three. `SpriteGrid` reads this
+   computed `overflow-y` back and windows its rows against the page. */
+@media (max-height: 620px), (max-width: 1000px) {
+  .sprite-grid {
+    min-block-size: 60vh;
+    max-block-size: none;
+    overflow-y: visible;
+  }
 }
 
 .sprite-grid__runway {

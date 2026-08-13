@@ -73,7 +73,15 @@ export interface ProcessingOptions {
   minSpriteSize: number;
   /** Extra pixels around each sprite bounding box. */
   padding: number;
-  /** Merge components whose bounding boxes are within this many pixels. */
+  /**
+   * Merge components whose bounding boxes are within this many pixels.
+   *
+   * The boundary is inclusive: a gap of exactly `mergeGap` merges. "Merge gap 4"
+   * reads as "close gaps up to 4 px", which is what a user setting the value
+   * expects, and it is the reading the corpus's own clustering uses. Adjacency
+   * is evaluated between the two original boxes, never against a grown union,
+   * so proximity cannot chain through empty space.
+   */
   mergeGap: number;
   /** Export scale factor (nearest-neighbour), or automatic. */
   exportScale: number | 'auto';

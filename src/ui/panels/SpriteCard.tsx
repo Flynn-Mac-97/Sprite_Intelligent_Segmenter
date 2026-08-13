@@ -10,7 +10,13 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SpriteData } from '../../core/contracts';
 import { dispatchRename, dispatchSetActiveAlternative, dispatchToggleSelected } from '../dispatch';
-import { activeAlternative, activeAlternativeIndex, paintAlternative, thumbnailScale } from '../sprites';
+import {
+  activeAlternative,
+  activeAlternativeIndex,
+  paintAlternative,
+  sheetThumbnailScale,
+  thumbnailScale,
+} from '../sprites';
 
 /** Only the first frame, before the preview box has been measured. */
 const THUMB_BOX_FALLBACK = 104;
@@ -20,11 +26,25 @@ export interface SpriteCardProps {
   index: number;
   colIndex: number;
   focused: boolean;
+  /**
+   * Longest side of any sprite on the sheet. Every card derives the *same*
+   * thumbnail ratio from it, so a bigger sprite always draws bigger
+   * (`sprites.ts: sheetThumbnailScale`).
+   */
+  longestSide: number;
   onFocus: (id: string) => void;
   onOpen: (id: string) => void;
 }
 
-function SpriteCardImpl({ sprite, index, colIndex, focused, onFocus, onOpen }: SpriteCardProps) {
+function SpriteCardImpl({
+  sprite,
+  index,
+  colIndex,
+  focused,
+  longestSide,
+  onFocus,
+  onOpen,
+}: SpriteCardProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const previewRef = useRef<HTMLButtonElement>(null);
   const [draftName, setDraftName] = useState<string | null>(null);
@@ -33,15 +53,22 @@ function SpriteCardImpl({ sprite, index, colIndex, focused, onFocus, onOpen }: S
   // The card is a grid track, so its width follows the column count and the
   // panel width. Scaling thumbnails against a hard-coded 104 px wasted the
   // space a wide layout gives and overflowed a narrow one.
+  //
+  // `contentRect` and not `clientWidth`: the box the canvas may occupy is the
+  // *content* box, and clientWidth includes the button's padding — a canvas
+  // sized from it overflowed by 8 px and was silently rescaled by
+  // `max-block-size: 100%`, which is exactly the fractional resample the
+  // integer scaling exists to avoid. Floored, so a sub-pixel difference
+  // between two grid tracks can never hand two cards different scales.
   useLayoutEffect(() => {
     const element = previewRef.current;
     if (!element) return;
-    const measure = () => {
-      const size = Math.min(element.clientWidth, element.clientHeight);
-      if (size > 0) setBox((current) => (Math.abs(current - size) < 1 ? current : size));
-    };
-    measure();
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(([entry]) => {
+      const rect = entry?.contentRect;
+      if (!rect) return;
+      const size = Math.floor(Math.min(rect.width, rect.height));
+      if (size > 0) setBox((current) => (current === size ? current : size));
+    });
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
@@ -53,9 +80,14 @@ function SpriteCardImpl({ sprite, index, colIndex, focused, onFocus, onOpen }: S
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !alternative) return;
-    const scale = thumbnailScale(alternative.width, alternative.height, box, box);
+    // One ratio for the whole sheet, clamped so this card can never overflow
+    // its own box (see `sheetThumbnailScale`).
+    const scale = Math.min(
+      sheetThumbnailScale(longestSide, box),
+      thumbnailScale(alternative.width, alternative.height, box, box),
+    );
     paintAlternative(canvas, alternative, scale);
-  }, [alternative, box]);
+  }, [alternative, box, longestSide]);
 
   function commitName(): void {
     if (draftName === null) return;

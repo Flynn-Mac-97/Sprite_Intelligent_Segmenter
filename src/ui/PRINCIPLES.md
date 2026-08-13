@@ -64,7 +64,7 @@ export scale.
 
 | | |
 |---|---|
-| Visibility | Every field prints its current value beside its label (`Merge gap … 4 px`, `Square crop … Tight crop, background removed`, `Export scale … Auto`), plus a one-line explanation of what it does. |
+| Visibility | Every field prints its current value beside its label (`Merge gap … 4 px`, `Square crop … Tight crop, background removed`, `Export scale … Auto`), plus a one-line explanation of what it does. The explanation is reachable, not just visible: it is `aria-describedby`'d and rendered (opacity-hidden, never `display: none`, which would delete it from the accessibility tree), and its line is reserved whether it is showing or not — measured, revealing all nine notes moves the other fields by 0 px. |
 | Feedback | The value readout updates on every input event; the value is in the store immediately, and *Re-run detection* is right there to apply it to pixels. |
 | Constraints | Square-crop mode makes the background controls meaningless, so tolerance, edge trim, inner stroke and enclosed-background disable themselves and print *"Square crop keeps the original background"* under the control. Re-run is disabled during a run, with the reason. |
 | Mapping | The column sits immediately left of the preview it changes; sliders increase left→right in the direction the readout increases. |
@@ -75,9 +75,9 @@ export scale.
 
 | | |
 |---|---|
-| Visibility | A permanently mounted status line: stage name, percentage, and a coloured dot for idle / running / done / error. The *track* and Cancel appear only while a job runs — a bar that stays 100 % full all session after a 46 ms detection is the loudest thing on a screen where nothing is happening. |
-| Feedback | `role="status" aria-live="polite"` re-announces on each stage and ratio change (the pipeline promises a tick at least every 500 ms); the bar animates while running. |
-| Constraints | Cancel is absent when there is no job: an affordance that can never fire is worse than none. |
+| Visibility | A permanently mounted status line: stage name, percentage, and a coloured dot for idle / running / done / error. The *track* and Cancel appear only while a job runs — a bar that stays 100 % full all session after a 46 ms detection is the loudest thing on a screen where nothing is happening. The bar's accessible name is whatever is actually running (`job.stage` for a pipeline run, the job's own message for an export), never a hard-coded "Detection progress". |
+| Feedback | `role="status" aria-live="polite"` re-announces on each stage and ratio change (the pipeline promises a tick at least every 500 ms); the bar animates while running. Export ticks once per sprite measured, not once per time-slice. |
+| Constraints | Cancel is absent when there is no job: an affordance that can never fire is worse than none. It is present-but-withdrawn for the one phase it cannot act on — while `core/export/zip.exportArchive` is writing, which takes no cancel signal, Cancel goes `aria-disabled` and prints *"The archive is being written — this step cannot be stopped part-way"* rather than staying lit and doing nothing. The signature that would remove the exception is written down in `src/ui/export.ts`. |
 | Mapping | Progress bar fills left→right in proportion to `ratio`; Cancel sits inside the same bar as the progress it stops. |
 | Consistency | Same danger-button vocabulary as every other destructive action. |
 | Affordance | Bar reads as a meter, Cancel reads as a button. |
@@ -87,12 +87,13 @@ export scale.
 
 | | |
 |---|---|
-| Visibility | The current zoom is printed between the buttons — including what Fit resolved to (`Fit 1/2×`) — and the pointer's source coordinate is live in the panel head (`x 128, y 44`). |
-| Feedback | Every step re-lays out the canvas immediately; above 4× a pixel grid appears, so a 1 px nudge is a visible move rather than an act of faith. |
+| Visibility | The current zoom is printed between the buttons and the pointer's source coordinate is live in the panel head (`x 128, y 44`). **Fit prints the ratio it actually resolved to, as a percentage — `Fit (54%)`, not `Fit 1/2×`.** `1/N ×` is reserved for exact reciprocals. The old label rounded, so any fit in (0.4, 0.667) printed "1/2×": `large-1024.png` fits at 0.541 and was labelled 1/2× — 9 % off, up to 33 % at the edge of that range — while a fractional ratio under `image-rendering: pixelated` drops whole rows and columns, which is how a 1–2 px stroke disappears at the exact zoom a survey pass uses. |
+| Feedback | Every step re-lays out the canvas immediately; above 4× a pixel grid appears and the transparency checker halves its cell, so a 1 px nudge and a 1 px hole are both visible rather than acts of faith. |
 | Constraints | The steps are whole sampling ratios — 1/16 … 1/2, then 1 … 16 — so a source pixel is always a whole number of screen pixels or a whole number of source pixels per screen pixel. Fit is measured from the scroll container, so it genuinely shows the whole sheet at any window size; stepping out of Fit reads its measured value, so "zoom out" always goes out. Each end stops with its reason. |
-| Mapping | `+` / `−` / `0`, Ctrl+scroll, space-drag and middle-drag — the bindings every pixel editor uses. Space only pans while the pointer is over the canvas and no region holds focus, because Space means "mark" in the overlay. |
+| Pixel-exact survey | **Snap** turns Fit into a whole ratio without losing the survey: it prints the ratio it will take (`Snap 1/2×`) and picks the largest exact step that *still shows the whole sheet* — rounded down, because rounding up would crop the one thing Fit exists to show. When Fit is already exact it is disabled with that as the reason. |
+| Mapping | `+` / `−` / `0`, Ctrl+scroll, space-drag and middle-drag — the bindings every pixel editor uses. Ctrl+scroll is a *native* listener registered `{ passive: false }`: React 19 registers its own `wheel` root listener passively, so `preventDefault()` in an `onWheel` prop is a no-op and the documented zoom used to scroll the page at the same time. Space only pans while the pointer is over the canvas and no region holds focus, because Space means "mark" in the overlay. |
 | Consistency | Same buttons, same disabled-with-reason rule as everywhere else. |
-| Affordance | The canvas scrolls, shows a grab cursor while the pan modifier is held, and never smooths a pixel. |
+| Affordance | The sheet is drawn as an artboard — a 1 px `--border-strong` rect and a shadow, centred on a sunken bed — so "off the edge of the sheet" and "transparent" are different-looking things. Centring is `place-content: safe center`: plain `center` puts the overflow of an oversized sheet outside the scrollable region (measured at 8× on a 1024² sheet: 4426 of 8192 px reachable), `safe` centres only while the sheet fits. The canvas scrolls, shows a grab cursor while the pan modifier is held, and never smooths a pixel. |
 
 ### Detection staleness (`panels/OptionsPanel.tsx`, `panels/WorkspacePanel.tsx`)
 
@@ -101,7 +102,7 @@ export scale.
 | Visibility | Changing any option marks the two places that are now lying: the options panel reads *Not applied yet*, the preview head reads *Options changed — re-run to apply*, and the region overlay dims. |
 | Feedback | The marks appear on the first input event and clear the moment a run finishes. |
 | Constraints | Nothing is disabled — the old results stay usable — but the UI stops implying they reflect the settings on screen. |
-| Mapping | Re-run detection becomes the filled accent control while the difference exists, so the fix is the loudest thing in the panel that caused it. |
+| Mapping | Re-run detection takes an accent *boundary and label* while the difference exists, so the fix is the loudest thing in the panel that caused it — without becoming a second filled accent control next to Export (see the token rules). |
 | Consistency | Same warn colour and pill shape as every other "this is not what you think" marker. |
 | Affordance | A control that changes a number now says whether the number has reached the pixels. |
 
@@ -109,7 +110,7 @@ export scale.
 
 | | |
 |---|---|
-| Visibility | Three radios, each with a swatch of the actual surface; the checked one is accented and `aria-checked`. |
+| Visibility | Three radios, each with a swatch of the actual surface; the checked one is accented and `aria-checked`. The checker swatch is the shipped checker, so what the radio shows is what the canvas paints — including the 1.8:1 separation that makes it readable as a pattern rather than a flat field. |
 | Feedback | Workspace canvas, every card and the modal viewer change together on click. |
 | Constraints | No invalid state — always three choices. |
 | Mapping | Sits in the header of the panel whose backdrop it changes; the swatch *is* the surface. |
@@ -134,13 +135,14 @@ export scale.
 | | |
 |---|---|
 | Visibility | Each card shows the pixels on the chosen surface, the editable name, the exported dimensions, the export checkbox and `n/m` alternatives; deselected cards dim (still above 4.5:1) and the header counts "N selected for export". |
+| Relative size | **One thumbnail ratio for the whole sheet**, derived from the largest sprite on it and snapped to a whole sampling ratio, so a bigger sprite always draws bigger. Scaling each card to its own box inverted that: measured in a real frame, a 49×49 sprite took `floor(104/49) = 2` and drew ~74 px while a 65×65 sprite took `floor(104/65) = 1` and drew ~60 px. Verified on `large-1024.png`: 24 cards, one ratio (1/4), zero pairs where the smaller sprite draws larger. The cost is honest — one outsized region shrinks every thumbnail on that sheet, because on that sheet it really is eleven times the size of the others. |
 | Feedback | Selection, rename, and alternative switching repaint the card at once and update the header count and the undo label. |
 | Constraints | The alternative stepper is `aria-disabled` with "This sprite has one alternative" when there is nothing to step through; an empty grid explains what to change rather than showing nothing. |
 | Mapping | Grid semantics (`role="grid"`, `aria-rowcount`/`aria-colcount`) with the column count derived from the real layout width, so ↓ moves down one visual row. |
 | Consistency | Enter opens, Space selects, Delete removes — the same three keys as the region overlay. |
 | Focus | Delete unmounts the card holding focus, so the grid carries focus to the next sprite by index (the previous one when the deleted card was last, the empty state when it was the only one). Losing your place in a grid is how a keyboard-only correction pass turns into a Tab-from-the-top pass. |
 | Affordance | Card looks like a card, the name looks like a field, the checkbox looks like a checkbox, the preview is `cursor: zoom-in`. |
-| Scale | Rows are virtualized (`@tanstack/react-virtual`), so hundreds of sprites keep the same response; focus and `scrollToIndex` are driven together so the roving tabindex never lands on an unmounted row. |
+| Scale | Rows are virtualized (`@tanstack/react-virtual`) in **both** scroll worlds, so hundreds of sprites keep the same response; focus and `scrollToIndex` are driven together so the roving tabindex never lands on an unmounted row. Wide and tall, the grid is its own scroll container and windows against itself. Narrow or short, the page is the only scroller and the grid flows into it at full height (`overflow-y: visible`, which the component reads back) and windows against the *window* instead. Measured at 900 × 880 on `dense-48.png`: 20 of 48 cards mounted, against 48 of 48 if the switch is removed. |
 
 ### Bulk actions — select all / none, name prefix, export (`panels/ResultsPanel.tsx`)
 
@@ -149,11 +151,11 @@ export scale.
 | Visibility | Each button names its scope: *Apply to 6*, *Export 5 selected*. The count is on the button, not in the user's head. |
 | Feedback | Every card updates at once; the status line reports what was exported. |
 | Constraints | *Select none* is disabled when nothing is selected; *Apply* until a prefix is typed and something is selected; *Export* while a run is going or nothing is selected — each with its reason. |
-| Progress | Export is a job, not a freeze: the measure pass runs in time-sliced bands (`src/ui/export.ts`) reporting `Measuring sprites (25/41)`, then the manifest, then the archive, with Cancel live throughout and the download suppressed if it is pressed. |
+| Progress | Export is a job, not a freeze: the measure pass runs in time-sliced bands (`src/ui/export.ts`) reporting `Measuring sprites (25/41)` once per sprite, then the manifest, then the archive, with the download suppressed if Cancel is pressed. Cancel is live for the measure and manifest phases and honestly withdrawn for the archive — see *Job status and Cancel*. |
 | Scope | Every bulk control acts on the selection, the prefix included (`applyNamePrefix(prefix, { selectedOnly: true })`) — a rename that ignored the selection sitting next to *Select all* / *Select none* would be a trap. |
 | Mapping | The toolbar sits directly above the grid it acts on. |
 | Consistency | Same button primitive and same disabled-with-reason rule as the header. |
-| Affordance | Export is the only filled accent control **on the screen** — re-run, generate and every toolbar action are outlined. The end of the workflow is the loudest thing in the room, and nothing competes with it. |
+| Affordance | Export is the only accent-**filled** control on the screen — re-run, generate, every toolbar action, every slider thumb and every toggle are outlined, neutral or recessed. The end of the workflow is the loudest thing in the room, and nothing competes with it. Counted in Chrome in both themes: one element whose computed `background-color` is `--accent`, and it is the Export button. |
 
 ### Sprite viewer — modal dialog (`panels/SpriteViewer.tsx`)
 
@@ -190,7 +192,7 @@ export scale.
 | Anywhere | `Ctrl/Cmd+Z` | Undo (skipped inside text fields) |
 | Anywhere | `Ctrl/Cmd+Shift+Z`, `Ctrl/Cmd+Y` | Redo |
 | Anywhere | `?` | Open the shortcuts dialog (same modal contract as the viewer) |
-| Canvas | `+` / `−` / `0` | Zoom in, zoom out, fit |
+| Canvas | `+` / `−` / `0` | Zoom in, zoom out, fit (Snap is a button; it has no key) |
 | Canvas | `Ctrl` + scroll | Zoom |
 | Canvas | `Space` + drag, middle-drag | Pan |
 | Drop zone | `Enter` / `Space` | Open the file picker |
@@ -227,24 +229,42 @@ export scale.
   boxes, z-index).
 - One focus ring — `--focus-ring-color/-width/-offset` — on everything
   focusable, ≥3:1 against every surface it can appear on, in both themes.
-- **One filled accent object on screen, and it is the deliverable.** Export
-  owns `--accent` as a fill. Counts are outlined, held toggles are recessed
-  with an underline, switches and checkboxes are neutral, and numeric readouts
-  are `--text-primary` in the mono face. Everything that competed with the
-  export button for the eye has been demoted.
+- **The rule, stated once: `--accent` is a *fill* on exactly one control, and
+  that control is Export.** Everything else that wants attention gets the
+  accent as a boundary and a label — that is what *Re-run detection* wears
+  while detection is stale (`Button attention`), and it is why re-run is not
+  `variant="primary"`. Counts are outlined, held toggles are recessed with an
+  underline, switches, checkboxes and **slider thumbs** are neutral
+  (`--text-primary`), and numeric readouts are `--text-primary` in the mono
+  face. Two non-controls keep the accent as a fill and are named here rather
+  than hidden: the status dot and the progress fill, both of which exist only
+  while a job runs — and while a job runs Export is disabled, so its fill is
+  stripped. Counted in the running app, dark and light: **one** element with an
+  accent background when idle.
 - Interactive boundaries use `--border-strong` (≥3:1); `--border-subtle` is
   only ever decoration between two surfaces.
 - The dimmed "not in export" card state stays above 4.5:1 after blending
   (measured 5.99:1 dark, 4.84:1 light).
 - `--preview-*` tokens are a measuring surface for sprite alpha, never a text
-  background.
+  background — but "not text" is not "not measured". The checker's own two
+  cells are held to **≥1.8:1** (shipped 1.81:1 dark, 1.80:1 light), because the
+  question it answers — *transparent, or background the remover missed?* — is
+  the question this whole tool serves, and at the 1.10:1 / 1.19:1 it used to
+  ship it answered nothing. From 4× the cell halves to 8 px, so a single source
+  pixel still contains more than one cell.
 - Type has a hierarchy: panel titles are `--font-size-lg` in `--text-primary`,
   above the `--font-size-md` body they head. `--font-mono` is reserved for
   numerals — dimensions, coordinates, counts, zoom, keys — and prose is
   `--font-sans`.
 - Help text is revealed on hover or focus; only a *reason* a control is
   disabled is permanent. Nine detection fields cost nine sentences otherwise,
-  and they are grouped (Background / Slicing / Export) rather than listed.
+  and they are grouped (Background / Slicing / Export) rather than listed. Two
+  constraints on that reveal, both of which were broken: the note is never
+  `display: none` (that removes it from the accessibility tree, and every
+  field's `aria-describedby` pointed at it), and its line is reserved in the
+  layout whether it is showing or not, so revealing help under the pointer does
+  not shift the fields the pointer is travelling toward. A note longer than one
+  line is drawn over the gap below on its own plate, `pointer-events: none`.
 - Region chrome may not hide the artwork it describes: a two-tone stroke
   (`--region-stroke-dark` dashed over `--region-stroke-light`) reads over white
   sprites, black sprites and the checkerboard, and the index chip sits outside

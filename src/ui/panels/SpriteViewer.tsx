@@ -21,6 +21,14 @@ import { Button } from '../primitives/Button';
 import { usePreviewSurface } from '../primitives/previewSurface';
 import { activeAlternative, activeAlternativeIndex, integerScale, paintAlternative } from '../sprites';
 
+/**
+ * From here a source pixel is at least four screen pixels, so a 16 px checker
+ * cell stops being finer than the artwork it sits behind; the 8 px cell keeps
+ * a lone transparent pixel reading as transparent. Same threshold as the
+ * workspace pixel grid (`WorkspacePanel.GRID_MIN_ZOOM`).
+ */
+const FINE_CHECKER_ZOOM = 4;
+
 export interface SpriteViewerProps {
   sprite: SpriteData | null;
   isOpen: boolean;
@@ -165,7 +173,12 @@ export function SpriteViewer({ sprite, isOpen, onOpenChange, exportScale }: Spri
                 </Button>
               </header>
 
-              <div ref={bodyRef} className="viewer__body preview-surface" data-preview-surface={surface}>
+              <div
+                ref={bodyRef}
+                className="viewer__body preview-surface"
+                data-preview-surface={surface}
+                data-fine-checker={scale >= FINE_CHECKER_ZOOM || undefined}
+              >
                 <canvas ref={canvasRef} className="viewer__canvas" />
               </div>
             </div>

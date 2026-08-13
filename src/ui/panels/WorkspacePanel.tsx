@@ -13,8 +13,10 @@
  *
  * Zoom steps below 1 are integer *reciprocals* (1/16 … 1/2): with smoothing
  * off, only a whole-number sampling ratio keeps a pixel a pixel. Fit itself is
- * arbitrary — it is a survey view, and the moment a user edits anything they
- * are one keystroke from a whole-number zoom.
+ * arbitrary, and the readout says so: Fit prints a percentage, `1/N ×` is
+ * reserved for exact reciprocals, and *Snap* turns the survey view into the
+ * largest exact ratio that still shows the whole sheet. See `labelFor` and
+ * `snapDown`.
  */
 import {
   useCallback,
@@ -23,7 +25,6 @@ import {
   useRef,
   useState,
   type PointerEvent,
-  type WheelEvent,
 } from 'react';
 import type { SpriteData } from '../../core/contracts';
 import type { CropContext } from '../dispatch';
@@ -44,10 +45,49 @@ const GRID_MIN_ZOOM = 4;
 const TAG_ALL_ZOOM = 2;
 /** Breathing room so a fitted sheet never triggers the scrollbar that shrinks it. */
 const FIT_INSET = 4;
+/** Tolerance for "this ratio is exactly 1/N" against float rounding. */
+const EXACT = 1e-6;
 
-function labelFor(zoom: number): string {
-  if (zoom >= 1) return `${Math.round(zoom)}×`;
-  return `1/${Math.round(1 / zoom)}×`;
+/**
+ * A zoom label that cannot lie.
+ *
+ * The previous version rounded: `1/${Math.round(1 / zoom)}×`, so every fit
+ * scale in (0.4, 0.667) printed "1/2×". A 1024² sheet fitting at 0.544 was
+ * labelled "Fit 1/2×" — 9 % off, and up to 33 % at the edge of that range.
+ * That is not a cosmetic error: with `image-rendering: pixelated`, a
+ * fractional ratio drops whole rows and columns, so a 1–2 px stroke can vanish
+ * at exactly the survey zoom where mis-detections are hunted
+ * (`test/fixtures/thin-strokes.png`). `1/N ×` now means *exactly* 1/N, and
+ * anything else prints as the percentage it actually is.
+ */
+export function labelFor(zoom: number): string {
+  if (zoom >= 1) {
+    const whole = Math.round(zoom);
+    return Math.abs(zoom - whole) < EXACT ? `${whole}×` : `${Math.round(zoom * 100)}%`;
+  }
+  const inverse = 1 / zoom;
+  const whole = Math.round(inverse);
+  return Math.abs(inverse - whole) < EXACT ? `1/${whole}×` : `${Math.round(zoom * 100)}%`;
+}
+
+/** True when `zoom` samples a whole number of pixels in one direction or the other. */
+export function isWholeRatio(zoom: number): boolean {
+  if (zoom >= 1) return Math.abs(zoom - Math.round(zoom)) < EXACT;
+  const inverse = 1 / zoom;
+  return Math.abs(inverse - Math.round(inverse)) < EXACT;
+}
+
+/**
+ * The largest exact step that still shows the whole sheet. Rounding to the
+ * *nearest* reciprocal can round up, which crops the survey view — the one
+ * thing Fit exists to prevent — so this always rounds down.
+ */
+export function snapDown(scale: number): number {
+  let best = MIN_ZOOM;
+  for (const step of ZOOM_STEPS) {
+    if (step <= scale + EXACT) best = step;
+  }
+  return best;
 }
 
 export interface WorkspacePanelProps {
@@ -174,23 +214,39 @@ export function WorkspacePanel({
     });
   }, []);
 
-  function onWheel(event: WheelEvent<HTMLDivElement>): void {
-    if (!event.ctrlKey && !event.metaKey) return;
-    event.preventDefault();
-    const canvas = canvasRef.current;
-    if (canvas) {
-      // Remember the source pixel under the cursor; the layout effect below
-      // puts it back under the cursor once the new size is committed.
-      const box = canvas.getBoundingClientRect();
-      anchorRef.current = {
-        sourceX: (event.clientX - box.left) / Math.max(0.0001, scale),
-        sourceY: (event.clientY - box.top) / Math.max(0.0001, scale),
-        clientX: event.clientX,
-        clientY: event.clientY,
-      };
-    }
-    stepZoom(event.deltaY < 0 ? 1 : -1);
-  }
+  // Ctrl + scroll is bound natively, with `{ passive: false }`.
+  //
+  // React 19 registers its `wheel` root listener as *passive*, so
+  // `event.preventDefault()` inside an `onWheel` prop is a no-op that logs an
+  // "Unable to preventDefault inside passive event listener" warning: the
+  // documented Ctrl+scroll zoom stepped the zoom *and* let the browser scroll
+  // the page underneath it. Only a listener registered non-passively on the
+  // node itself can stop that.
+  const scaleRef = useRef(scale);
+  scaleRef.current = scale;
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onWheel = (event: globalThis.WheelEvent): void => {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      const canvas = canvasRef.current;
+      if (canvas) {
+        // Remember the source pixel under the cursor; the layout effect below
+        // puts it back under the cursor once the new size is committed.
+        const box = canvas.getBoundingClientRect();
+        anchorRef.current = {
+          sourceX: (event.clientX - box.left) / Math.max(0.0001, scaleRef.current),
+          sourceY: (event.clientY - box.top) / Math.max(0.0001, scaleRef.current),
+          clientX: event.clientX,
+          clientY: event.clientY,
+        };
+      }
+      stepZoom(event.deltaY < 0 ? 1 : -1);
+    };
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', onWheel);
+  }, [stepZoom]);
 
   useLayoutEffect(() => {
     const anchor = anchorRef.current;
@@ -241,6 +297,8 @@ export function WorkspacePanel({
   const displayWidth = Math.max(1, Math.round(sourceWidth * scale));
   const displayHeight = Math.max(1, Math.round(sourceHeight * scale));
   const gridStep = scale >= GRID_MIN_ZOOM ? scale : null;
+  const snapTarget = snapDown(fitScale);
+  const fitIsExact = isWholeRatio(fitScale);
 
   return (
     <section
@@ -277,8 +335,11 @@ export function WorkspacePanel({
           >
             −
           </Button>
+          {/* Fit prints the percentage it actually resolved to. `1/N ×` is
+              reserved for the exact sampling ratios, so a label that reads
+              like a whole ratio is one. */}
           <span className="zoom__value" aria-live="polite">
-            {zoom === 'fit' ? `Fit ${labelFor(fitScale)}` : labelFor(zoom)}
+            {zoom === 'fit' ? `Fit (${Math.round(fitScale * 100)}%)` : labelFor(zoom)}
           </span>
           <Button
             size="sm"
@@ -296,6 +357,23 @@ export function WorkspacePanel({
             title="Show the whole sheet (0)"
           >
             Fit
+          </Button>
+          {/* Fit is a measured ratio, so it is almost never a whole sampling
+              ratio, and a fractional one drops rows and columns with smoothing
+              off. This is the survey view made pixel-exact: the largest whole
+              ratio that still shows the entire sheet — rounded *down*, because
+              rounding up would crop the thing Fit exists to show. */}
+          <Button
+            size="sm"
+            onClick={() => setZoom(snapTarget)}
+            disabledReason={
+              fitIsExact
+                ? `Fit is already ${labelFor(fitScale)} — every source pixel is a whole number of screen pixels`
+                : undefined
+            }
+            title="Snap to the largest whole sampling ratio that still shows the whole sheet"
+          >
+            Snap {labelFor(snapTarget)}
           </Button>
           <Button
             size="sm"
@@ -347,10 +425,10 @@ export function WorkspacePanel({
         crops={crops}
         labelAll={scale >= TAG_ALL_ZOOM}
         stale={stale}
+        fineChecker={scale >= GRID_MIN_ZOOM}
         surfaceProps={{
           ref: scrollRef,
           ...(spaceHeld ? { 'data-panning': true } : {}),
-          onWheel,
           onPointerDownCapture: onPointerDown,
           onPointerMove,
           onPointerUp: endPan,

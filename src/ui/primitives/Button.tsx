@@ -21,6 +21,11 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   disabledReason?: string | undefined;
   /** Toggle state for buttons that hold a setting. */
   pressed?: boolean | undefined;
+  /**
+   * "Press me next." An accent *boundary*, never an accent fill — the fill is
+   * reserved for the deliverable (see `PRINCIPLES.md`, token rules).
+   */
+  attention?: boolean | undefined;
   children?: ReactNode;
 }
 
@@ -29,6 +34,7 @@ export function Button({
   size = 'md',
   disabledReason,
   pressed,
+  attention,
   className,
   onClick,
   title,
@@ -53,6 +59,7 @@ export function Button({
       aria-disabled={inert || undefined}
       aria-pressed={pressed}
       data-pressed={pressed || undefined}
+      data-attention={attention && !inert ? 'true' : undefined}
       title={disabledReason ?? title}
       onClick={handleClick}
     >

@@ -56,6 +56,9 @@ export function App() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  // Set while the export is inside `exportArchive`, which takes no cancel
+  // signal — see `ui/export.ts`. Cancel says so rather than staying lit.
+  const [uninterruptible, setUninterruptible] = useState<string | null>(null);
   const [generating, setGenerating] = useState(false);
   const [capability, setCapability] = useState<GenerationCapability>({
     available: false,
@@ -203,6 +206,7 @@ export function App() {
     setExporting(true);
     setError(null);
     exportCancelled.current = false;
+    setUninterruptible(null);
     setJob({ status: 'running', ratio: 0, message: 'Preparing export' });
     try {
       const { blob } = await runExport({
@@ -219,7 +223,12 @@ export function App() {
             return exportCancelled.current;
           },
         },
-        onProgress: ({ ratio, message }) => {
+        onProgress: ({ ratio, message, cancellable }) => {
+          setUninterruptible(
+            cancellable
+              ? null
+              : 'The archive is being written — this step cannot be stopped part-way',
+          );
           if (!exportCancelled.current) setJob({ status: 'running', ratio, message });
         },
       });
@@ -239,6 +248,7 @@ export function App() {
       setJob({ status: 'error', ratio: 0, message: 'Export failed' });
     } finally {
       setExporting(false);
+      setUninterruptible(null);
     }
   }, []);
 
@@ -331,7 +341,12 @@ export function App() {
       />
 
       <main className="app-main" data-preview-surface={surface}>
-        <StatusBar job={job} onCancel={cancel} />
+        <StatusBar
+          job={job}
+          onCancel={cancel}
+          cancelTitle={exporting ? 'Stop the export and keep the sprites' : 'Stop the detection run'}
+          cancelDisabledReason={uninterruptible ?? undefined}
+        />
 
         {error ? (
           <div className="notice notice--danger" role="alert">

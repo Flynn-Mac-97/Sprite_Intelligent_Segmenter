@@ -51,16 +51,59 @@ export function integerScale(w: number, h: number, boxW: number, boxH: number): 
 }
 
 /**
- * Fit scale for thumbnails. Shrinking is allowed, arbitrary ratios are not:
- * with smoothing off, a fractional scale such as 104/105 drops one pixel
- * column and tears the sprite. Snapping to integer reciprocals (1/2, 1/3, …)
- * means every source pixel is sampled the same number of times.
+ * Snap a raw fit ratio to something a nearest-neighbour draw can honour: a
+ * whole number of screen pixels per source pixel, or a whole number of source
+ * pixels per screen pixel. A fractional scale such as 104/105 drops one pixel
+ * column and tears the sprite.
+ */
+function snapToWholeRatio(raw: number): number {
+  if (!(raw > 0) || !Number.isFinite(raw)) return 1;
+  if (raw >= 1) return Math.floor(raw);
+  return 1 / Math.ceil(1 / raw);
+}
+
+/**
+ * The longest side any sprite on the sheet will draw — the measurement the
+ * grid's single thumbnail scale is derived from.
+ */
+export function longestSpriteSide(sprites: readonly SpriteData[]): number {
+  let longest = 0;
+  for (const sprite of sprites) {
+    const alternative = activeAlternative(sprite);
+    if (!alternative) continue;
+    longest = Math.max(longest, alternative.width, alternative.height);
+  }
+  return longest;
+}
+
+/**
+ * ONE thumbnail scale for the whole sheet.
+ *
+ * Scaling each card to its own box inverts the only thing a sprite grid has to
+ * communicate. Measured on a real sheet with a 104 px box: a 49×49 sprite took
+ * `floor(104/49) = 2` and drew ~74 px across, while a 65×65 sprite took
+ * `floor(104/65) = 1` and drew ~60 px — the smaller sprite rendered *larger*
+ * than the bigger one. Relative size has to survive the grid, so every card
+ * paints at the same ratio, derived from the largest sprite on the sheet and
+ * snapped so a source pixel is still a whole number of screen pixels.
+ *
+ * Because the ratio comes from the longest side on the sheet, nothing can
+ * overflow its box at that ratio; `SpriteCard` still clamps per card, which
+ * only bites in the frame after a generated alternative arrives larger than
+ * anything measured here.
+ */
+export function sheetThumbnailScale(longestSide: number, box: number): number {
+  if (longestSide <= 0 || box <= 0) return 1;
+  return snapToWholeRatio(box / longestSide);
+}
+
+/**
+ * Per-card clamp: never draw a sprite larger than the box it sits in. Same
+ * snapping rule as the sheet scale, so a clamped card is still pixel-exact.
  */
 export function thumbnailScale(w: number, h: number, boxW: number, boxH: number): number {
   if (w <= 0 || h <= 0) return 1;
-  const raw = Math.min(boxW / w, boxH / h);
-  if (raw >= 1) return Math.floor(raw);
-  return 1 / Math.ceil(1 / raw);
+  return snapToWholeRatio(Math.min(boxW / w, boxH / h));
 }
 
 /**

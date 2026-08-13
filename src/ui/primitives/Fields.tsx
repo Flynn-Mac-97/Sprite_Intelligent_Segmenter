@@ -5,6 +5,39 @@
  */
 import type { ChangeEvent, ReactNode } from 'react';
 
+/**
+ * The note under a control: either the reason it cannot be used, or its help.
+ *
+ * A reason is always visible — it explains why a control is inert. Plain help
+ * is revealed on hover or focus, so nine detection fields do not cost nine
+ * permanent sentences of vertical space. Two rules make that reveal honest:
+ *
+ *   - It is never `display: none`. A `display: none` node is not in the
+ *     accessibility tree, so the `aria-describedby` every control below sets
+ *     resolved to nothing and the help was unreachable to a screen reader.
+ *     `styles/app.css` hides it with opacity instead, which keeps it exposed.
+ *   - Its line is reserved whether it is showing or not, and anything longer
+ *     than that line is drawn *over* the gap below rather than pushing it.
+ *     Revealing help on hover used to shift every field under the pointer
+ *     while the pointer was travelling toward them.
+ */
+function FieldNote({ id, note, reason }: { id: string; note: string; reason: boolean }) {
+  if (reason) {
+    return (
+      <p className="field__note" id={id} data-kind="reason">
+        {note}
+      </p>
+    );
+  }
+  return (
+    <div className="field__help">
+      <p className="field__note" id={id} data-kind="help">
+        {note}
+      </p>
+    </div>
+  );
+}
+
 interface FieldShellProps {
   id: string;
   label: string;
@@ -27,13 +60,8 @@ function FieldShell({ id, label, value, help, disabledReason, children }: FieldS
         <span className="field__value">{value}</span>
       </div>
       {children(noteId)}
-      {note ? (
-        // A reason is always visible — it explains why a control is inert.
-        // Plain help is an affordance: revealed on hover or focus, so nine
-        // fields do not cost nine permanent sentences of vertical space.
-        <p className="field__note" id={noteId} data-kind={disabledReason ? 'reason' : 'help'}>
-          {note}
-        </p>
+      {note && noteId ? (
+        <FieldNote id={noteId} note={note} reason={Boolean(disabledReason)} />
       ) : null}
     </div>
   );
@@ -207,10 +235,8 @@ export function ToggleField({ onLabel = 'On', offLabel = 'Off', onChange, ...pro
         </span>
         <span className="switch__text">{props.value ? onLabel : offLabel}</span>
       </button>
-      {note ? (
-        <p className="field__note" id={noteId} data-kind={props.disabledReason ? 'reason' : 'help'}>
-          {note}
-        </p>
+      {note && noteId ? (
+        <FieldNote id={noteId} note={note} reason={Boolean(props.disabledReason)} />
       ) : null}
     </div>
   );

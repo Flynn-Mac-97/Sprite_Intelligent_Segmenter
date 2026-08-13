@@ -6,13 +6,31 @@
  * are mounted. Column count follows the container width, so the arrow-key
  * mapping always matches what the eye sees (Norman: mapping).
  *
+ * There are two scroll worlds, and the grid has to know which one it is in.
+ * Wide and tall: the app is exactly one viewport, the grid is its own scroll
+ * container, and rows are windowed against it. Narrow or short (`app.css`
+ * media query): the app hands scrolling to the *page* — a panel-sized scroller
+ * nested inside a scrolling page is a trap — and the grid is laid out at full
+ * height with `overflow-y: visible`. It reads that computed value and windows
+ * its rows against the page instead, so "hundreds of sprites keep the same
+ * response" stays true in both postures rather than mounting every card the
+ * moment the window narrows.
+ *
  * Keyboard model: one roving tabindex over cards, grid semantics for AT.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
+import { useVirtualizer, useWindowVirtualizer } from '@tanstack/react-virtual';
 import type { SpriteData } from '../../core/contracts';
 import { dispatchDelete, dispatchSetActiveAlternative, dispatchToggleSelected } from '../dispatch';
-import { activeAlternativeIndex } from '../sprites';
+import { activeAlternativeIndex, longestSpriteSide } from '../sprites';
 import { SpriteCard } from './SpriteCard';
 
 const CARD_MIN_WIDTH = 152;
@@ -31,6 +49,10 @@ export function SpriteGrid({ sprites, focusedId, onFocus, onOpen }: SpriteGridPr
   const wantFocusRef = useRef(false);
   const [columns, setColumns] = useState(1);
   const [populated, setPopulated] = useState(false);
+  /** The page scrolls, not the grid — see the module comment. */
+  const [pageFlow, setPageFlow] = useState(false);
+  /** Distance from the top of the document to the runway, for page windowing. */
+  const [scrollMargin, setScrollMargin] = useState(0);
 
   // Same reason as the region overlay: the import transition mounts the whole
   // workspace at once. The scroll container and its measured width commit
@@ -40,27 +62,59 @@ export function SpriteGrid({ sprites, focusedId, onFocus, onOpen }: SpriteGridPr
     return () => window.clearTimeout(timer);
   }, []);
 
-  // Column count from the live container width.
+  // Column count, scroll world and page offset, all from the live layout. The
+  // document is observed as well as the grid: the runway's offset moves when
+  // anything above it changes height (an error notice, the options column
+  // re-flowing) without the grid itself resizing.
   useEffect(() => {
     const element = scrollRef.current;
     if (!element) return;
     const measure = () => {
       const width = element.clientWidth;
       setColumns(Math.max(1, Math.floor(width / CARD_MIN_WIDTH)));
+      const flows = getComputedStyle(element).overflowY === 'visible';
+      setPageFlow(flows);
+      const top = flows ? element.getBoundingClientRect().top + window.scrollY : 0;
+      setScrollMargin((current) => (Math.abs(current - top) < 1 ? current : top));
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
-    return () => observer.disconnect();
+    observer.observe(document.documentElement);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', measure);
+    };
   }, []);
 
   const rowCount = Math.ceil(sprites.length / columns);
-  const virtualizer = useVirtualizer({
+  // Both instances exist for the whole life of the grid because hooks cannot be
+  // conditional; `enabled` keeps the one that is not in charge from observing
+  // anything or measuring a row.
+  const boxVirtualizer = useVirtualizer({
     count: rowCount,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
     overscan: 3,
+    enabled: !pageFlow,
   });
+  const pageVirtualizer = useWindowVirtualizer({
+    count: rowCount,
+    estimateSize: () => ROW_HEIGHT,
+    overscan: 3,
+    scrollMargin,
+    enabled: pageFlow,
+  });
+  const virtualizer = pageFlow ? pageVirtualizer : boxVirtualizer;
+  // Item offsets are document-space in page mode; rows are positioned inside
+  // the runway, so the runway's own offset comes back off every one of them.
+  const rowOrigin = pageFlow ? scrollMargin : 0;
+
+  // One thumbnail ratio for the whole sheet is derived from this
+  // (`sprites.ts: sheetThumbnailScale`), so relative sprite size survives the
+  // grid instead of being inverted card by card.
+  const longestSide = useMemo(() => longestSpriteSide(sprites), [sprites]);
 
   const focusedIndex = sprites.findIndex((sprite) => sprite.id === focusedId);
 
@@ -223,7 +277,7 @@ export function SpriteGrid({ sprites, focusedId, onFocus, onOpen }: SpriteGridPr
               role="row"
               aria-rowindex={row.index + 1}
               style={{
-                transform: `translateY(${row.start}px)`,
+                transform: `translateY(${row.start - rowOrigin}px)`,
                 blockSize: `${row.size}px`,
                 gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
               }}
@@ -235,6 +289,7 @@ export function SpriteGrid({ sprites, focusedId, onFocus, onOpen }: SpriteGridPr
                   index={start + column}
                   colIndex={column + 1}
                   focused={sprite.id === focusedId || (!focusedId && start + column === 0)}
+                  longestSide={longestSide}
                   onFocus={onFocus}
                   onOpen={onOpen}
                 />

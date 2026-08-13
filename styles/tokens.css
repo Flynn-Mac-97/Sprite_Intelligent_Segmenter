@@ -63,9 +63,26 @@
  *   focus-ring     #0B5FA5 on surface-raised  #FFFFFF         6.57   3    PASS
  *   focus-ring     #0B5FA5 on surface-inset   #F2F5F9         6.01   3    PASS
  *
- * Exempt by intent: the preview-surface tokens below. They are a measuring
- * instrument for sprite alpha, not a text background — nothing renders text on
- * them. `--preview-*` never carries UI copy.
+ * ── The transparency checker has its own anchor ────────────────────────────
+ * The checker carries no text, so 4.5:1 does not apply — but it is not exempt
+ * from measurement either. It exists to answer one question: *is this pixel
+ * transparent, or is it background the remover missed?* At the 1.10:1 (dark)
+ * and 1.19:1 (light) it used to ship, it read as a flat field and answered
+ * nothing. Its anchor is the separation between its own two cells, and the
+ * reference is Aseprite's default pair (~1.6–2:1):
+ *
+ *   CHECKER                                                   ratio   min
+ *   checker-a      #3F434B on checker-b        #131720         1.81   1.8  PASS
+ *   checker-a(lt)  #B0B6BF on checker-b(lt)    #EEF1F6         1.80   1.8  PASS
+ *
+ * The artboard outline is measured against the bed it sits on, not against the
+ * checker inside it (`.canvas-scroll` is `--surface-sunken`):
+ *
+ *   border-strong  #707C8F on surface-sunken   #0A0C0F         4.63   3    PASS
+ *   border-strong  #6E7A8B on surface-sunken   #DEE4EC         3.41   3    PASS
+ *
+ * `--preview-dark` / `--preview-light` are absolute black and white by intent:
+ * they are the two extremes a sprite is judged against, not a UI surface.
  * `--border-subtle` is decoration between two surfaces, not a control
  * boundary; every interactive boundary uses `--border-strong`.
  */
@@ -101,7 +118,9 @@
   --warn-wash: rgb(233 180 76 / 14%);
 
   /* ── Preview surfaces — for judging sprite alpha, never for text ──────── */
-  --preview-checker-a: #1c2028;
+  /* The two cells clear 1.8:1 (see the header). At 1.10:1 this pattern read as
+     a flat field and answered nothing. */
+  --preview-checker-a: #3f434b;
   --preview-checker-b: #131720;
   --preview-dark: #000000;
   --preview-light: #ffffff;
@@ -210,11 +229,11 @@
   --danger-wash: rgb(176 42 40 / 10%);
   --warn-wash: rgb(122 82 0 / 12%);
 
-  /* The checkerboard follows the theme so it stays a quiet backdrop rather
-     than a bright hole in the page; `--preview-dark` and `--preview-light`
+  /* The checkerboard follows the theme so it stays a backdrop rather than a
+     bright hole in the page; `--preview-dark` and `--preview-light`
      deliberately do not, because they are the absolute black and white a
-     sprite is judged against. */
-  --preview-checker-a: #d8dee7;
+     sprite is judged against. The two cells clear 1.8:1 here too. */
+  --preview-checker-a: #b0b6bf;
   --preview-checker-b: #eef1f6;
 
   --scrim: rgb(18 22 27 / 55%);

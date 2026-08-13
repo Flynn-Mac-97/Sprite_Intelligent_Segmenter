@@ -14,9 +14,25 @@
  * it reads are handed to `buildManifest` through `ManifestSpriteInput.pixels`,
  * which exists exactly so the builder does not read them a second time.
  *
- * The archive pass itself lives in `core/export/zip` and is not ours to slice;
- * it is reported as its own stage and cancel is honoured up to the moment it
- * starts.
+ * The archive pass itself lives in `core/export/zip` and is not ours to slice.
+ * It is one `await` — every getImageData, cropPixels, unbanded scaleNearest,
+ * PNG encode, atlas drawImage and a DEFLATE-6 `generateAsync`, on the main
+ * thread — and from out here nothing can be seen inside it or stopped once it
+ * starts. So this module tells the truth about that instead of pretending:
+ * every progress tick carries `cancellable`, which goes false the moment the
+ * archive begins, and the status bar disables Cancel with the reason rather
+ * than leaving a lit button that does nothing.
+ *
+ * What would fix it properly is a signature change in `core/export/zip`:
+ *
+ *   exportArchive({ sprites, manifest, scale, alphaThreshold,
+ *                   signal?: CancelSignal,
+ *                   onProgress?: (done: number, total: number) => void })
+ *
+ * — a `signal.cancelled` check between sprites in the per-sprite loop and
+ * before `generateAsync`, one `onProgress(i, n)` per sprite written, and
+ * JSZip's own `generateAsync(options, onUpdate)` metadata forwarded through
+ * it. That is the export workstream's file, not this one's.
  */
 import type { ProcessingOptions, SpriteData } from '../core/contracts';
 import {
@@ -39,12 +55,23 @@ import { activeAlternative } from './sprites';
 const MEASURE_SHARE = 0.6;
 const MANIFEST_SHARE = 0.15;
 
+export interface ExportProgress {
+  ratio: number;
+  message: string;
+  /**
+   * Whether Cancel can still stop the job at this point. False once the
+   * archive pass has begun: `exportArchive` takes no signal, so the run is
+   * already committed and a live Cancel button would be lying.
+   */
+  cancellable: boolean;
+}
+
 export interface ExportInput {
   sprites: SpriteData[];
   source: ManifestSource;
   options: ProcessingOptions;
   signal: CancelSignal;
-  onProgress: (progress: { ratio: number; message: string }) => void;
+  onProgress: (progress: ExportProgress) => void;
 }
 
 export interface ExportResult {
@@ -127,17 +154,22 @@ export async function runExport(input: ExportInput): Promise<ExportResult> {
         sourceHash: input.source.hash,
       });
       index += 1;
+      // One tick per sprite, not one per band: a band is however many sprites
+      // fit in 8 ms, so on a heavy sheet the bar could sit still through a
+      // single sprite and on a light one jump eight at a time. The count in
+      // the message is the count of sprites actually read.
+      onProgress({
+        ratio: (index / Math.max(1, sprites.length)) * MEASURE_SHARE,
+        message: `Measuring sprites (${index}/${sprites.length})`,
+        cancellable: true,
+      });
     }
-    onProgress({
-      ratio: (index / Math.max(1, sprites.length)) * MEASURE_SHARE,
-      message: `Measuring sprites (${index}/${sprites.length})`,
-    });
     await yieldToBrowser();
   }
 
   // ── 2. Manifest ────────────────────────────────────────────────────────
   if (signal.cancelled) throw new CancelledError('Export cancelled');
-  onProgress({ ratio: MEASURE_SHARE, message: 'Building manifest' });
+  onProgress({ ratio: MEASURE_SHARE, message: 'Building manifest', cancellable: true });
   await yieldToBrowser();
   const manifest = await buildManifest({
     sprites: entries,
@@ -147,10 +179,14 @@ export async function runExport(input: ExportInput): Promise<ExportResult> {
   });
 
   // ── 3. Archive ─────────────────────────────────────────────────────────
+  // The last point a cancel can be honoured. Everything after this is inside
+  // one `await` we cannot see into, so the tick that announces it is also the
+  // tick that withdraws Cancel.
   if (signal.cancelled) throw new CancelledError('Export cancelled');
   onProgress({
     ratio: MEASURE_SHARE + MANIFEST_SHARE,
-    message: `Writing ${sprites.length} PNG${sprites.length === 1 ? '' : 's'} and manifest.json`,
+    message: `Writing ${sprites.length} PNG${sprites.length === 1 ? '' : 's'}, the atlas and manifest.json`,
+    cancellable: false,
   });
   await yieldToBrowser();
   const blob = await exportArchive({
@@ -159,6 +195,6 @@ export async function runExport(input: ExportInput): Promise<ExportResult> {
     scale: input.options.exportScale,
   });
 
-  onProgress({ ratio: 1, message: 'Archive ready' });
+  onProgress({ ratio: 1, message: 'Archive ready', cancellable: true });
   return { blob, manifest };
 }

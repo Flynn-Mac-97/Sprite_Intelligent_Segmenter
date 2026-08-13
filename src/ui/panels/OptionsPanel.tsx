@@ -58,10 +58,13 @@ export function OptionsPanel({ onRerun, rerunDisabledReason, stale = false }: Op
           </span>
         ) : null}
         {/* Changing an option changes nothing on screen until this runs, so
-            while that is true it becomes the loud control in the panel. */}
+            while that is true it becomes the loud control in the panel — an
+            accent boundary, not an accent fill. `variant="primary"` here put a
+            second filled green on screen next to Export, and "exactly one
+            filled accent control" is the rule this UI holds itself to. */}
         <Button
           size="sm"
-          variant={stale ? 'primary' : 'ghost'}
+          attention={stale}
           onClick={onRerun}
           disabledReason={rerunDisabledReason}
           title="Run detection again with the current options"

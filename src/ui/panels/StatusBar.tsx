@@ -21,12 +21,20 @@ const STAGE_LABEL: Record<PipelineStage, string> = {
 export interface StatusBarProps {
   job: JobState;
   onCancel: () => void;
+  /** What Cancel would stop right now, e.g. "Stop the export". */
+  cancelTitle?: string;
+  /** Set while the work in flight cannot be interrupted; Cancel says so. */
+  cancelDisabledReason?: string | undefined;
 }
 
-export function StatusBar({ job, onCancel }: StatusBarProps) {
+export function StatusBar({ job, onCancel, cancelTitle, cancelDisabledReason }: StatusBarProps) {
   const running = job.status === 'running';
   const percent = Math.round(Math.min(1, Math.max(0, job.ratio)) * 100);
   const stageLabel = job.stage ? STAGE_LABEL[job.stage] : null;
+  // The bar is not always a detection: export and import run through the same
+  // status line, so the accessible name comes from whatever is actually
+  // running — the pipeline's stage, or the job's own message.
+  const progressLabel = stageLabel ?? job.message ?? 'Job progress';
 
   const line =
     job.status === 'running'
@@ -55,7 +63,7 @@ export function StatusBar({ job, onCancel }: StatusBarProps) {
           <div
             className="progress"
             role="progressbar"
-            aria-label="Detection progress"
+            aria-label={progressLabel}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent}
@@ -64,7 +72,16 @@ export function StatusBar({ job, onCancel }: StatusBarProps) {
             <div className="progress__fill" style={{ inlineSize: `${percent}%` }} />
           </div>
 
-          <Button variant="danger" size="sm" onClick={onCancel} title="Stop the current detection run">
+          {/* A Cancel that cannot cancel is worse than no Cancel: while the
+              archive is being written there is nothing to interrupt, so the
+              button withdraws its affordance and prints why. */}
+          <Button
+            variant="danger"
+            size="sm"
+            onClick={onCancel}
+            disabledReason={cancelDisabledReason}
+            title={cancelTitle ?? 'Stop the current run'}
+          >
             Cancel
           </Button>
         </>

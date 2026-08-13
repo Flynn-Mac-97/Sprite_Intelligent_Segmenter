@@ -68,6 +68,11 @@ export interface RegionEditorProps {
   /** The pixels underneath are from older options than the ones now set. */
   stale?: boolean;
   /**
+   * Zoomed in far enough that a 16 px checker cell can swallow a whole source
+   * pixel; halve the cell so a single transparent pixel still reads as one.
+   */
+  fineChecker?: boolean;
+  /**
    * Props for the scroll container around the canvas. The panel owns zoom and
    * pan, but the container has to be rendered here so the region toolbar stays
    * outside it — a toolbar inside the scroller slides away with the artwork.
@@ -86,6 +91,7 @@ export function RegionEditor({
   crops,
   labelAll = false,
   stale = false,
+  fineChecker = false,
   surfaceProps,
   children,
 }: RegionEditorProps) {
@@ -493,7 +499,11 @@ export function RegionEditor({
         {...surfaceProps}
         className={['canvas-scroll', surfaceProps.className].filter(Boolean).join(' ')}
       >
-        <div className="canvas-frame preview-surface" data-stale={stale || undefined}>
+        <div
+          className="canvas-frame preview-surface"
+          data-stale={stale || undefined}
+          data-fine-checker={fineChecker || undefined}
+        >
           {children}
           <div
             ref={layerRef}
