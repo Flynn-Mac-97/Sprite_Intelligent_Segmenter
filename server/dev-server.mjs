@@ -5,6 +5,11 @@ import ts from 'typescript';
 import { fileURLToPath } from 'node:url';
 import { regenerateWithOpenAI } from './openrouter-core.mjs';
 
+// Local dev only: the legacy UI still pastes a key in the browser. The hosted
+// generation service (server/generation-server.mjs) never sets this, so a
+// browser-supplied key is rejected there (TARGET.md outcome 3).
+process.env.SPRITE_ALLOW_CLIENT_KEY ??= '1';
+
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const preferredPort = Number(process.env.SPRITE_DEV_PORT ?? 5173);
 

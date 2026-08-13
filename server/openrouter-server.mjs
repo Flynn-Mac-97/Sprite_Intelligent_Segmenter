@@ -1,6 +1,9 @@
 import http from 'node:http';
 import { DEFAULT_MODEL, hasEnvApiKey, regenerateWithOpenAI } from './openrouter-core.mjs';
 
+// Local BYO-key bridge. The hosted service deliberately does not set this.
+process.env.SPRITE_ALLOW_CLIENT_KEY ??= '1';
+
 const PORT = Number(process.env.SPRITE_API_PORT ?? 8787);
 
 const server = http.createServer(async (req, res) => {

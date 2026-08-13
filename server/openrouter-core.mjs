@@ -9,8 +9,25 @@ export function hasEnvApiKey() {
   return Boolean(process.env.OPENAI_API_KEY);
 }
 
-export async function regenerateWithOpenAI(body, apiKeyOverride = '') {
-  const apiKey = apiKeyOverride || String(body?.apiKey ?? '').trim() || process.env.OPENAI_API_KEY;
+/**
+ * A browser-supplied key is only honoured when the process opts in with
+ * `SPRITE_ALLOW_CLIENT_KEY=1` — the local dev servers set it, the hosted
+ * generation service never does. Hosted builds must reject the field outright
+ * rather than ignore it (TARGET.md outcome 3).
+ */
+export function allowsClientKey() {
+  return process.env.SPRITE_ALLOW_CLIENT_KEY === '1';
+}
+
+export async function regenerateWithOpenAI(body, apiKeyOverride = '', { signal } = {}) {
+  const clientKey = String(body?.apiKey ?? '').trim();
+  if (clientKey && !allowsClientKey()) {
+    throw new Error(
+      'This service does not accept a provider API key from the browser. Generation is billed against your subscription and the key stays on the server.',
+    );
+  }
+
+  const apiKey = apiKeyOverride || (allowsClientKey() ? clientKey : '') || process.env.OPENAI_API_KEY;
   if (!apiKey) {
     throw new Error('Add an OpenAI API key in the app or set OPENAI_API_KEY.');
   }
@@ -30,6 +47,9 @@ export async function regenerateWithOpenAI(body, apiKeyOverride = '') {
 
   const images = [];
   for (let i = 0; i < count; i++) {
+    // An aborted request stops the loop rather than paying for the remaining
+    // images of a generation the caller has already given up on.
+    if (signal?.aborted) throw new Error('Image generation was aborted.');
     const json = await callOpenAI({
       apiKey,
       model,
@@ -39,6 +59,7 @@ export async function regenerateWithOpenAI(body, apiKeyOverride = '') {
       size,
       quality,
       background,
+      signal,
     });
     images.push(...extractOpenAIImages(json));
   }
@@ -47,7 +68,7 @@ export async function regenerateWithOpenAI(body, apiKeyOverride = '') {
   return { images, model };
 }
 
-async function callOpenAI({ apiKey, model, prompt, sprite, refs, size, quality, background }) {
+async function callOpenAI({ apiKey, model, prompt, sprite, refs, size, quality, background, signal }) {
   const form = new FormData();
   form.set('model', model);
   form.set('prompt', prompt);
@@ -67,6 +88,7 @@ async function callOpenAI({ apiKey, model, prompt, sprite, refs, size, quality, 
       Authorization: `Bearer ${apiKey}`,
     },
     body: form,
+    signal,
   });
 
   const raw = await response.text();
