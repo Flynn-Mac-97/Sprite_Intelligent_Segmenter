@@ -30,7 +30,9 @@ export function StatusBar({ job, onCancel }: StatusBarProps) {
 
   const line =
     job.status === 'running'
-      ? `${stageLabel ?? 'Working'} — ${percent}%`
+      ? // A pipeline job names its stage; export and import name themselves in
+        // the message. Either way the line says what is happening, not "Working".
+        `${stageLabel ?? job.message ?? 'Working'} — ${percent}%`
       : job.status === 'error'
         ? (job.message ?? 'Processing failed')
         : job.status === 'done'

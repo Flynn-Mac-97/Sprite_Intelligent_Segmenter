@@ -87,12 +87,23 @@ export scale.
 
 | | |
 |---|---|
-| Visibility | The current zoom is printed between the buttons (`Fit`, `1:1`, `4×`), and the pointer's source coordinate is live in the panel head (`x 128, y 44`). |
+| Visibility | The current zoom is printed between the buttons — including what Fit resolved to (`Fit 1/2×`) — and the pointer's source coordinate is live in the panel head (`x 128, y 44`). |
 | Feedback | Every step re-lays out the canvas immediately; above 4× a pixel grid appears, so a 1 px nudge is a visible move rather than an act of faith. |
-| Constraints | The steps are integers (1, 2, 4, 8, 16) plus Fit, so a source pixel is always a whole number of screen pixels; zoom in stops at 16×, zoom out at 1:1, each saying so. |
+| Constraints | The steps are whole sampling ratios — 1/16 … 1/2, then 1 … 16 — so a source pixel is always a whole number of screen pixels or a whole number of source pixels per screen pixel. Fit is measured from the scroll container, so it genuinely shows the whole sheet at any window size; stepping out of Fit reads its measured value, so "zoom out" always goes out. Each end stops with its reason. |
 | Mapping | `+` / `−` / `0`, Ctrl+scroll, space-drag and middle-drag — the bindings every pixel editor uses. Space only pans while the pointer is over the canvas and no region holds focus, because Space means "mark" in the overlay. |
 | Consistency | Same buttons, same disabled-with-reason rule as everywhere else. |
 | Affordance | The canvas scrolls, shows a grab cursor while the pan modifier is held, and never smooths a pixel. |
+
+### Detection staleness (`panels/OptionsPanel.tsx`, `panels/WorkspacePanel.tsx`)
+
+| | |
+|---|---|
+| Visibility | Changing any option marks the two places that are now lying: the options panel reads *Not applied yet*, the preview head reads *Options changed — re-run to apply*, and the region overlay dims. |
+| Feedback | The marks appear on the first input event and clear the moment a run finishes. |
+| Constraints | Nothing is disabled — the old results stay usable — but the UI stops implying they reflect the settings on screen. |
+| Mapping | Re-run detection becomes the filled accent control while the difference exists, so the fix is the loudest thing in the panel that caused it. |
+| Consistency | Same warn colour and pill shape as every other "this is not what you think" marker. |
+| Affordance | A control that changes a number now says whether the number has reached the pixels. |
 
 ### Preview surface picker (`panels/WorkspacePanel.tsx`)
 
@@ -138,6 +149,7 @@ export scale.
 | Visibility | Each button names its scope: *Apply to 6*, *Export 5 selected*. The count is on the button, not in the user's head. |
 | Feedback | Every card updates at once; the status line reports what was exported. |
 | Constraints | *Select none* is disabled when nothing is selected; *Apply* until a prefix is typed and something is selected; *Export* while a run is going or nothing is selected — each with its reason. |
+| Progress | Export is a job, not a freeze: the measure pass runs in time-sliced bands (`src/ui/export.ts`) reporting `Measuring sprites (25/41)`, then the manifest, then the archive, with Cancel live throughout and the download suppressed if it is pressed. |
 | Scope | Every bulk control acts on the selection, the prefix included (`applyNamePrefix(prefix, { selectedOnly: true })`) — a rename that ignored the selection sitting next to *Select all* / *Select none* would be a trap. |
 | Mapping | The toolbar sits directly above the grid it acts on. |
 | Consistency | Same button primitive and same disabled-with-reason rule as the header. |
@@ -215,6 +227,11 @@ export scale.
   boxes, z-index).
 - One focus ring — `--focus-ring-color/-width/-offset` — on everything
   focusable, ≥3:1 against every surface it can appear on, in both themes.
+- **One filled accent object on screen, and it is the deliverable.** Export
+  owns `--accent` as a fill. Counts are outlined, held toggles are recessed
+  with an underline, switches and checkboxes are neutral, and numeric readouts
+  are `--text-primary` in the mono face. Everything that competed with the
+  export button for the eye has been demoted.
 - Interactive boundaries use `--border-strong` (≥3:1); `--border-subtle` is
   only ever decoration between two surfaces.
 - The dimmed "not in export" card state stays above 4.5:1 after blending

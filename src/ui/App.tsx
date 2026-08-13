@@ -14,14 +14,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { store, useStore } from '../state/store';
 import { analyze } from '../core/pipelineClient';
-import { buildManifest } from '../core/manifest/build';
-import { exportArchive, resolveExportPlan } from '../core/export/zip';
 import { triggerDownload } from '../core/export/download';
+import { isCancelled } from '../core/imageOps';
 import { sha256Hex } from '../core/hash';
-import { probeCapability, type GenerationCapability } from '../core/generationClient';
+import {
+  adoptSessionFromLocation,
+  devSignIn,
+  getSessionToken,
+  probeCapability,
+  type GenerationCapability,
+} from '../core/generationClient';
 import type { ProcessingOptions } from '../core/contracts';
 import type { RgbColor } from '../core/imageOps';
 import { setFocusedSprite, setJob } from './dispatch';
+import { runExport } from './export';
 import { generateAlternatives } from './generate';
 import { baseNameFromFile, spritesFromResult } from './sprites';
 import { DropZone } from './panels/DropZone';
@@ -56,17 +62,33 @@ export function App() {
     reason: 'Checking the generation service…',
   });
 
+  // The options the sprites on screen were actually produced with. Comparing
+  // them to the live options is the only way the UI can say "what you changed
+  // has not been applied yet" instead of implying the canvas already reflects it.
+  const [appliedOptions, setAppliedOptions] = useState<ProcessingOptions | null>(null);
+
   const fileRef = useRef<File | null>(null);
   const jobRef = useRef<{ cancel(): void } | null>(null);
   const runSeq = useRef(0);
+  const exportCancelled = useRef(false);
 
-  // Availability is a probed condition, never a hostname check
+  // Adopt a session before asking the service anything: `probeCapability`
+  // answers "unavailable" without a request when there is no token, so without
+  // this the whole metered path is unreachable and every failure looks like an
+  // outage. A `?session=` parameter is the hosted hand-off; `devSignIn` is the
+  // local-only fallback the dev service exposes under SPRITE_DEV_LOGIN.
+  // Availability stays a probed condition, never a hostname check
   // (TARGET.md outcome 3; the `src/app.ts:714-731` gap this build replaces).
   useEffect(() => {
     let live = true;
-    void probeCapability().then((result) => {
+    void (async () => {
+      if (!getSessionToken()) {
+        adoptSessionFromLocation();
+        if (!getSessionToken() && import.meta.env.DEV) await devSignIn();
+      }
+      const result = await probeCapability();
       if (live) setCapability(result);
-    });
+    })();
     return () => {
       live = false;
     };
@@ -116,6 +138,7 @@ export function App() {
       // 4096²-sized synchronous draw on the main thread for nothing.
       setPreview(result.preview);
       setBackground(result.background);
+      setAppliedOptions(runOptions);
     } catch (cause) {
       if (runId !== runSeq.current) return;
       const message = cause instanceof Error ? cause.message : String(cause);
@@ -141,11 +164,13 @@ export function App() {
 
   const cancel = useCallback(() => {
     // Bump the run id first: whatever the pipeline does next is ignored, so the
-    // UI is idle immediately regardless of how long teardown takes.
+    // UI is idle immediately regardless of how long teardown takes. The export
+    // reads the same intent from its own flag, between bands.
     runSeq.current += 1;
+    exportCancelled.current = true;
     jobRef.current?.cancel();
     jobRef.current = null;
-    setJob({ status: 'idle', ratio: 0, message: 'Cancelled — options are unchanged' });
+    setJob({ status: 'idle', ratio: 0, message: 'Cancelled — nothing was changed' });
   }, []);
 
   const newImage = useCallback(() => {
@@ -154,6 +179,7 @@ export function App() {
     jobRef.current = null;
     fileRef.current = null;
     setPreview(null);
+    setAppliedOptions(null);
     // Same reason as a re-run, and worse: undoing into a discarded sheet would
     // repopulate sprites while `source` is null.
     store.clearHistory();
@@ -176,17 +202,11 @@ export function App() {
 
     setExporting(true);
     setError(null);
+    exportCancelled.current = false;
+    setJob({ status: 'running', ratio: 0, message: 'Preparing export' });
     try {
-      // One scaling decision, shared by the manifest and the archive, so
-      // `auto` per-sprite detection cannot drift between them.
-      const plan = await resolveExportPlan(selected, state.options.exportScale);
-      const manifest = await buildManifest({
-        sprites: selected.map((sprite, index) => ({
-          sprite,
-          scale: plan[index]?.scale,
-          size: plan[index]?.size,
-          sourceHash: currentSource.hash,
-        })),
+      const { blob } = await runExport({
+        sprites: selected,
         source: {
           name: currentSource.name,
           width: currentSource.width,
@@ -194,13 +214,16 @@ export function App() {
           hash: currentSource.hash,
         },
         options: state.options,
-        scale: state.options.exportScale,
+        signal: {
+          get cancelled() {
+            return exportCancelled.current;
+          },
+        },
+        onProgress: ({ ratio, message }) => {
+          if (!exportCancelled.current) setJob({ status: 'running', ratio, message });
+        },
       });
-      const blob = await exportArchive({
-        sprites: selected,
-        manifest,
-        scale: state.options.exportScale,
-      });
+      if (exportCancelled.current) return;
       triggerDownload(blob, `${baseNameFromFile(currentSource.name)}_sprites.zip`);
       setJob({
         status: 'done',
@@ -208,7 +231,12 @@ export function App() {
         message: `Exported ${selected.length} sprite${selected.length === 1 ? '' : 's'} plus manifest.json`,
       });
     } catch (cause) {
+      if (isCancelled(cause)) {
+        setJob({ status: 'idle', ratio: 0, message: 'Export cancelled' });
+        return;
+      }
       setError(cause instanceof Error ? cause.message : String(cause));
+      setJob({ status: 'error', ratio: 0, message: 'Export failed' });
     } finally {
       setExporting(false);
     }
@@ -285,6 +313,12 @@ export function App() {
   }, []);
 
   const selectedCount = sprites.filter((sprite) => sprite.selected).length;
+  const optionsStale =
+    appliedOptions !== null &&
+    sprites.length > 0 &&
+    (Object.keys(options) as (keyof ProcessingOptions)[]).some(
+      (key) => options[key] !== appliedOptions[key],
+    );
   const focusedSprite = sprites.find((sprite) => sprite.id === focusedId) ?? null;
 
   return (
@@ -312,6 +346,7 @@ export function App() {
           <div className="layout">
             <div className="layout__side">
               <OptionsPanel
+                stale={optionsStale}
                 onRerun={rerun}
                 rerunDisabledReason={
                   job.status === 'running'
@@ -339,6 +374,7 @@ export function App() {
                 focusedId={focusedId}
                 onFocus={setFocusedSprite}
                 crops={{ cleaned: preview, background }}
+                stale={optionsStale}
                 surface={surface}
                 onSurfaceChange={setSurface}
               />

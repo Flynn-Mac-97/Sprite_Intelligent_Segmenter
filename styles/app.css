@@ -19,21 +19,31 @@
 
 html {
   color-scheme: dark light;
+  block-size: 100%;
 }
 
+/* Exactly one viewport tall, not "at least": with `min-block-size` the shell
+   grows with its content and every `flex: 1` inside it grows too, so the
+   canvas scroller ended up 2550 px tall inside a 900 px window and "Fit" was
+   fitting a box nobody could see. The panels' own scrollers do the scrolling. */
 body {
   background: var(--surface-base);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: var(--font-size-md);
   line-height: var(--line-height-normal);
-  min-block-size: 100vh;
+  block-size: 100%;
 }
 
 #root {
   display: flex;
   flex-direction: column;
-  min-block-size: 100vh;
+  block-size: 100%;
+  min-block-size: 0;
+  /* Scrolling belongs to the panels. Without this, overflow from any nested
+     box propagates to the viewport and the page gains a scrollbar with
+     nothing under it. */
+  overflow: hidden;
 }
 
 :where(button, input, select, textarea) {
@@ -189,6 +199,14 @@ kbd {
 /* Short windows stop pinning the app to the viewport and let the page scroll,
    rather than squeezing every panel into nothing. */
 @media (max-height: 620px), (max-width: 1000px) {
+  html,
+  body,
+  #root {
+    block-size: auto;
+    min-block-size: 100%;
+    overflow: visible;
+  }
+
   .app-main,
   .layout,
   .layout__side,
@@ -379,6 +397,9 @@ kbd {
   display: flex;
   align-items: baseline;
   gap: var(--space-2);
+  /* A long label and its readout share a line when they fit and stack when
+     they do not, rather than colliding in a narrow options column. */
+  flex-wrap: wrap;
 }
 
 .field__label {

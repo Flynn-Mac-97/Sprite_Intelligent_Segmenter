@@ -89,6 +89,10 @@ export function WorkspacePanel({
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null);
 
   const scale = zoom === 'fit' ? fitScale : zoom;
+  // Read inside the state updater below, where `fitScale` from this render
+  // would be a stale closure.
+  const fitScaleRef = useRef(fitScale);
+  fitScaleRef.current = fitScale;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -150,18 +154,25 @@ export function WorkspacePanel({
     };
   }, []);
 
-  /** Next step strictly above or below where we are now — Fit included. */
-  const stepZoom = useCallback(
-    (direction: 1 | -1) => {
-      const current = scale;
+  /**
+   * Next step strictly above or below where we are now — Fit included, read as
+   * its measured value so "zoom out" from a fitted 4096² sheet goes *out*
+   * rather than jumping to 1:1, which was an 8× zoom in from a button labelled
+   * with a minus sign.
+   *
+   * Functional update, so a fast double click or a wheel spin inside one frame
+   * takes two steps instead of collapsing into one.
+   */
+  const stepZoom = useCallback((direction: 1 | -1) => {
+    setZoom((zoomNow) => {
+      const current = zoomNow === 'fit' ? fitScaleRef.current : zoomNow;
       const next =
         direction > 0
           ? ZOOM_STEPS.find((step) => step > current + 1e-6)
           : [...ZOOM_STEPS].reverse().find((step) => step < current - 1e-6);
-      if (next !== undefined) setZoom(next);
-    },
-    [scale],
-  );
+      return next ?? zoomNow;
+    });
+  }, []);
 
   function onWheel(event: WheelEvent<HTMLDivElement>): void {
     if (!event.ctrlKey && !event.metaKey) return;
