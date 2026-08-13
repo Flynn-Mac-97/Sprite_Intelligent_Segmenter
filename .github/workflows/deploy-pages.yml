@@ -30,13 +30,45 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Type check
+        run: npm exec tsc -- --noEmit
+
       - name: Run tests
         run: |
+          npm test
           npm run test:bg
           npm run test:scale
 
       - name: Build GitHub Pages site
         run: npm run build:pages
+
+      # A published build must not contain a browser-held provider credential.
+      # This is TARGET.md outcome 3's stated fail condition, and it shipped once
+      # already when the pre-migration UI was still a rollup input.
+      - name: Assert no credential UI in the published build
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # A missing dist/ is a failure, not a pass. `grep -r` on an absent path
+          # exits 2, which an `if` would read as "no matches".
+          if [ ! -d dist ]; then
+            echo "::error::dist/ does not exist, so the guard proved nothing."
+            exit 1
+          fi
+
+          # Match the built output, not the source spelling: a bundler emits
+          # type:"password" with a colon, and current provider keys are sk-proj-*
+          # as well as sk-*. Searching for the source form found neither.
+          patterns='apiKeyInput|sprite-segmenter-openai-api-key|type[=:]"?password|sk-(proj-)?[A-Za-z0-9_-]{12}'
+
+          if matches=$(grep -rEn "$patterns" dist/ 2>/dev/null); then
+            echo "::error::A credential input or key-shaped literal reached dist/."
+            echo "$matches" | head -20
+            exit 1
+          fi
+
+          echo "dist/ is clean of credential inputs ($(find dist -type f | wc -l) files scanned)."
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

@@ -10,7 +10,6 @@ import {
   runInBands,
   subContext,
   throwIfCancelled,
-  warmBuffer,
   yieldToHost,
 } from '../imageOps';
 

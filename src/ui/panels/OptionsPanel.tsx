@@ -36,9 +36,11 @@ function scaleLabel(scale: number | 'auto'): string {
 export interface OptionsPanelProps {
   onRerun: () => void;
   rerunDisabledReason?: string | undefined;
+  /** The sprites on screen were produced with different options. */
+  stale?: boolean;
 }
 
-export function OptionsPanel({ onRerun, rerunDisabledReason }: OptionsPanelProps) {
+export function OptionsPanel({ onRerun, rerunDisabledReason, stale = false }: OptionsPanelProps) {
   const options = useStore((state) => state.options);
   const squareCrop = options.squareCropMode;
   const bgReason = squareCrop ? 'Square crop keeps the original background' : undefined;
@@ -50,8 +52,16 @@ export function OptionsPanel({ onRerun, rerunDisabledReason }: OptionsPanelProps
         <h2 className="panel__title" id="options-title">
           Detection
         </h2>
+        {stale ? (
+          <span className="stale-flag" role="status">
+            Not applied yet
+          </span>
+        ) : null}
+        {/* Changing an option changes nothing on screen until this runs, so
+            while that is true it becomes the loud control in the panel. */}
         <Button
           size="sm"
+          variant={stale ? 'primary' : 'ghost'}
           onClick={onRerun}
           disabledReason={rerunDisabledReason}
           title="Run detection again with the current options"

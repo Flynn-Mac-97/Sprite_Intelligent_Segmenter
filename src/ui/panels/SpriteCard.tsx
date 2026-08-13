@@ -7,12 +7,13 @@
  * of those controls has a card-level key: Space selects, F2 renames,
  * `[`/`]` step alternatives, Enter opens the viewer, Delete removes.
  */
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SpriteData } from '../../core/contracts';
 import { dispatchRename, dispatchSetActiveAlternative, dispatchToggleSelected } from '../dispatch';
 import { activeAlternative, activeAlternativeIndex, paintAlternative, thumbnailScale } from '../sprites';
 
-const THUMB_BOX = 104;
+/** Only the first frame, before the preview box has been measured. */
+const THUMB_BOX_FALLBACK = 104;
 
 export interface SpriteCardProps {
   sprite: SpriteData;
@@ -25,7 +26,25 @@ export interface SpriteCardProps {
 
 function SpriteCardImpl({ sprite, index, colIndex, focused, onFocus, onOpen }: SpriteCardProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const previewRef = useRef<HTMLButtonElement>(null);
   const [draftName, setDraftName] = useState<string | null>(null);
+  const [box, setBox] = useState(THUMB_BOX_FALLBACK);
+
+  // The card is a grid track, so its width follows the column count and the
+  // panel width. Scaling thumbnails against a hard-coded 104 px wasted the
+  // space a wide layout gives and overflowed a narrow one.
+  useLayoutEffect(() => {
+    const element = previewRef.current;
+    if (!element) return;
+    const measure = () => {
+      const size = Math.min(element.clientWidth, element.clientHeight);
+      if (size > 0) setBox((current) => (Math.abs(current - size) < 1 ? current : size));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const alternative = activeAlternative(sprite);
   const altIndex = activeAlternativeIndex(sprite);
@@ -34,9 +53,9 @@ function SpriteCardImpl({ sprite, index, colIndex, focused, onFocus, onOpen }: S
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !alternative) return;
-    const scale = thumbnailScale(alternative.width, alternative.height, THUMB_BOX, THUMB_BOX);
+    const scale = thumbnailScale(alternative.width, alternative.height, box, box);
     paintAlternative(canvas, alternative, scale);
-  }, [alternative]);
+  }, [alternative, box]);
 
   function commitName(): void {
     if (draftName === null) return;
@@ -81,6 +100,7 @@ function SpriteCardImpl({ sprite, index, colIndex, focused, onFocus, onOpen }: S
       />
 
       <button
+        ref={previewRef}
         type="button"
         className="sprite-card__preview preview-surface"
         tabIndex={-1}
