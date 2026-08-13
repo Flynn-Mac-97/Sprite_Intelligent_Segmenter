@@ -1,8 +1,10 @@
 /**
- * Manifest build + schema tests (TARGET.md outcome 1).
+ * Manifest, atlas and archive tests (TARGET.md outcome 1).
  *
  * Runs under `vitest --environment node`: no DOM, so sprite pixels are supplied
  * as `ImageData`-shaped literals, which is exactly the path a Web Worker takes.
+ * The `exportArchive` block installs a minimal canvas shim so the real exporter
+ * runs unmodified and the assertions read the bytes that would land on disk.
  */
 
 import { execFileSync } from 'node:child_process';
@@ -14,8 +16,12 @@ import JSZip from 'jszip';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
   buildManifest,
-  computeTrim,
+  defaultPivot,
+  frameGeometry,
+  measureTrim,
+  packAtlas,
   serialiseManifest,
+  type AtlasManifest,
   type BuildManifestInput,
   type ManifestSpriteInput,
 } from '../src/core/manifest/build';
@@ -25,13 +31,13 @@ import {
   DEFAULT_OPTIONS,
   type SpriteAlternative,
   type SpriteData,
-  type SpriteManifest,
 } from '../src/core/contracts';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────
 
 const SOURCE_HASH = 'a'.repeat(64);
 const SEED_HASH = 'b'.repeat(64);
+const SOURCE = { name: 'sheet.png', width: 128, height: 128, hash: SOURCE_HASH };
 
 /** RGBA pixels: fully transparent, with an opaque rectangle painted in. */
 function pixels(
@@ -113,11 +119,7 @@ function fixtureInput(): BuildManifestInput {
     },
   ];
 
-  return {
-    sprites: entries,
-    source: { name: 'sheet.png', width: 128, height: 64, hash: SOURCE_HASH },
-    options: DEFAULT_OPTIONS,
-  };
+  return { sprites: entries, source: SOURCE, options: DEFAULT_OPTIONS };
 }
 
 function first<T>(values: T[]): T {
@@ -208,9 +210,10 @@ class ShimCanvas {
   }
 
   toBlob(callback: (blob: Blob | null) => void, type: string): void {
-    // Copy through Uint8Array: node's Buffer is typed over ArrayBufferLike,
-    // which does not satisfy BlobPart once node types are in scope.
-    callback(new Blob([new Uint8Array(encodePng(this.width, this.height, this.pixels))], { type }));
+    // Copied into a plain Uint8Array: a node Buffer may sit on a SharedArrayBuffer
+    // as far as the type system is concerned, which `BlobPart` does not accept.
+    const png = new Uint8Array(encodePng(this.width, this.height, this.pixels));
+    callback(new Blob([png], { type }));
   }
 }
 
@@ -229,17 +232,26 @@ function installCanvasShim(): void {
   });
 }
 
-/** A canvas filled with one colour, standing in for a sprite's pixels. */
-function shimCanvas(width: number, height: number, colour: [number, number, number]): ShimCanvas {
+/** A canvas with one opaque rectangle painted on transparency. */
+function shimCanvas(
+  width: number,
+  height: number,
+  colour: [number, number, number],
+  opaque: { x: number; y: number; width: number; height: number } | 'all' = 'all',
+): ShimCanvas {
   const canvas = new ShimCanvas();
   canvas.width = width;
   canvas.height = height;
-  const pixels = canvas.pixels;
-  for (let i = 0; i < width * height; i++) {
-    pixels[i * 4] = colour[0];
-    pixels[i * 4 + 1] = colour[1];
-    pixels[i * 4 + 2] = colour[2];
-    pixels[i * 4 + 3] = 255;
+  const data = canvas.pixels;
+  const box = opaque === 'all' ? { x: 0, y: 0, width, height } : opaque;
+  for (let y = box.y; y < box.y + box.height; y++) {
+    for (let x = box.x; x < box.x + box.width; x++) {
+      const i = (y * width + x) * 4;
+      data[i] = colour[0];
+      data[i + 1] = colour[1];
+      data[i + 2] = colour[2];
+      data[i + 3] = 255;
+    }
   }
   return canvas;
 }
@@ -249,8 +261,9 @@ function canvasSprite(
   name: string,
   region: { x: number; y: number; width: number; height: number },
   colour: [number, number, number],
+  opaque: { x: number; y: number; width: number; height: number } | 'all' = 'all',
 ): SpriteData {
-  const canvas = shimCanvas(region.width, region.height, colour);
+  const canvas = shimCanvas(region.width, region.height, colour, opaque);
   const alternative: SpriteAlternative = {
     id: `${id}-alt`,
     label: 'Original',
@@ -384,46 +397,48 @@ describe('buildManifest', () => {
     const result = validateManifest(manifest);
     expect(errorText(result)).toBe('');
     expect(result.valid).toBe(true);
+    expect(manifest.schema).toBe('sprite-segmenter/manifest');
+    expect(manifest.version).toBe(2);
   });
 
-  it('fills the frame from the region and the archive path from the name', async () => {
+  it('addresses the atlas, and keeps the source-sheet region as sourceFrame', async () => {
     const manifest = await buildManifest(fixtureInput());
     const frame = first(manifest.frames);
 
-    expect(manifest.schema).toBe('sprite-segmenter/manifest');
-    expect(manifest.version).toBe(1);
+    expect(manifest.atlas).toEqual({ file: 'atlas.png', width: 8, height: 16 });
     expect(frame.name).toBe('hero_idle');
     expect(frame.file).toBe('sprites/hero_idle.png');
-    expect(frame.frame).toEqual({ x: 10, y: 20, width: 8, height: 8 });
+    // Packed second (it is the shorter box), on the shelf below the 8x8 coin.
+    expect(frame.frame).toEqual({ x: 0, y: 9, width: 4, height: 4 });
+    expect(frame.sourceFrame).toEqual({ x: 10, y: 20, width: 8, height: 8 });
     expect(frame.sourceHash).toBe(SOURCE_HASH);
     expect(frame.origin).toBe('detected');
-    expect(frame.size).toEqual({ width: 8, height: 8 });
+    expect(frame.rotated).toBe(false);
   });
 
-  it('trims to the opaque content and pivots at its bottom centre', async () => {
-    const manifest = await buildManifest(fixtureInput());
-    const frame = first(manifest.frames);
+  it('emits the trim triple for a sprite with transparent margins', async () => {
+    const frame = first((await buildManifest(fixtureInput())).frames);
 
-    // Opaque block is x 2..5, y 3..6 of an 8x8 crop at (10,20).
-    expect(frame.trimmed).toEqual({ x: 12, y: 23, width: 4, height: 4 });
-    // Bottom centre of the trim box, normalised in frame space:
-    // x = (12 + 4/2 - 10) / 8, y = (23 + 4 - 20) / 8.
+    // Opaque block is x 2..5, y 3..6 of an 8x8 crop.
+    expect(frame.trimmed).toBe(true);
+    expect(frame.sourceSize).toEqual({ width: 8, height: 8 });
+    expect(frame.spriteSourceSize).toEqual({ x: 2, y: 3, width: 4, height: 4 });
+    // The atlas rectangle is the TRIMMED size, not the original.
+    expect(frame.frame.width).toBe(frame.spriteSourceSize.width);
+    expect(frame.frame.height).toBe(frame.spriteSourceSize.height);
+    // Bottom centre of the content, normalised over the untrimmed sprite:
+    // x = (2 + 4/2) / 8, y = (3 + 4) / 8.
     expect(frame.pivot).toEqual({ x: 0.5, y: 0.875 });
   });
 
-  it('falls back to the full frame when nothing is transparent', async () => {
-    const manifest = await buildManifest(fixtureInput());
-    const frame = manifest.frames[1];
-    expect(frame).toBeDefined();
-    expect(frame?.trimmed).toEqual(frame?.frame);
+  it('reports trimmed:false and a full-cover box when nothing is transparent', async () => {
+    const frame = (await buildManifest(fixtureInput())).frames[1];
+    expect(frame?.trimmed).toBe(false);
+    expect(frame?.sourceSize).toEqual({ width: 8, height: 8 });
+    expect(frame?.spriteSourceSize).toEqual({ x: 0, y: 0, width: 8, height: 8 });
     expect(frame?.pivot).toEqual({ x: 0.5, y: 1 });
-  });
-
-  it('records the export scale and the scaled pixel size', async () => {
-    const manifest = await buildManifest(fixtureInput());
-    const frame = manifest.frames[1];
+    // 16x16 crop exported at 0.5.
     expect(frame?.scale).toBe(0.5);
-    expect(frame?.size).toEqual({ width: 8, height: 8 });
   });
 
   it('carries generation provenance through from the exported alternative', async () => {
@@ -440,19 +455,25 @@ describe('buildManifest', () => {
 
   it('sanitises and de-duplicates archive paths so no frame overwrites another', async () => {
     const input = fixtureInput();
-    const clash = sprite({
-      id: 's3',
-      name: 'hero idle',
-      region: { x: 60, y: 0, width: 8, height: 8 },
-      image: pixels(8, 8, 'all'),
-    });
-    const clashAgain = sprite({
-      id: 's4',
-      name: 'hero/idle',
-      region: { x: 70, y: 0, width: 8, height: 8 },
-      image: pixels(8, 8, 'all'),
-    });
-    input.sprites = [...input.sprites, { sprite: clash }, { sprite: clashAgain }];
+    input.sprites = [
+      ...input.sprites,
+      {
+        sprite: sprite({
+          id: 's3',
+          name: 'hero idle',
+          region: { x: 60, y: 0, width: 8, height: 8 },
+          image: pixels(8, 8, 'all'),
+        }),
+      },
+      {
+        sprite: sprite({
+          id: 's4',
+          name: 'hero/idle',
+          region: { x: 70, y: 0, width: 8, height: 8 },
+          image: pixels(8, 8, 'all'),
+        }),
+      },
+    ];
 
     const manifest = await buildManifest(input);
     const files = manifest.frames.map((frame) => frame.file);
@@ -477,13 +498,13 @@ describe('buildManifest', () => {
 
     expect(validateManifest(manifest).valid).toBe(true);
     expect(manifest.frames.map((frame) => frame.scale)).toEqual([2, 2]);
-    // 8x8 and 16x16 crops at 2x.
-    expect(manifest.frames.map((frame) => frame.size)).toEqual([
+    expect(manifest.frames.map((frame) => frame.sourceSize)).toEqual([
       { width: 16, height: 16 },
       { width: 32, height: 32 },
     ]);
-    // Trim and pivot are frame-space, so scaling does not move them.
+    // Trim is measured on the unscaled grid, so scaling does not move the pivot.
     expect(first(manifest.frames).pivot).toEqual({ x: 0.5, y: 0.875 });
+    expect(first(manifest.frames).spriteSourceSize).toEqual({ x: 4, y: 6, width: 8, height: 8 });
   });
 
   it('is deterministic: the same input twice serialises to identical bytes', async () => {
@@ -494,30 +515,110 @@ describe('buildManifest', () => {
   });
 });
 
-describe('computeTrim', () => {
-  it('maps bounds back into frame space when the alternative has a different resolution', () => {
-    // A 16x16 alternative standing in for an 8x8 frame: every measurement halves.
-    const frame = { x: 100, y: 200, width: 8, height: 8 };
-    const trimmed = computeTrim(frame, pixels(16, 16, { x: 4, y: 0, width: 8, height: 6 }));
-    expect(trimmed).toEqual({ x: 102, y: 200, width: 4, height: 3 });
+describe('measureTrim and frameGeometry', () => {
+  const size = { width: 4, height: 4 };
+
+  it('finds the tight opaque bounds in the sprite grid', () => {
+    const measured = measureTrim(pixels(8, 8, { x: 2, y: 3, width: 4, height: 4 }), { width: 8, height: 8 });
+    expect(measured).toEqual({ width: 8, height: 8, trim: { x: 2, y: 3, width: 4, height: 4 } });
   });
 
-  it('returns the whole frame when there are no pixels to measure', () => {
-    const frame = { x: 1, y: 2, width: 5, height: 6 };
-    expect(computeTrim(frame, null)).toEqual(frame);
+  it('returns the whole grid when there are no pixels to measure', () => {
+    expect(measureTrim(null, { width: 5, height: 6 })).toEqual({
+      width: 5,
+      height: 6,
+      trim: { x: 0, y: 0, width: 5, height: 6 },
+    });
   });
 
-  it('returns the whole frame when every pixel is transparent', () => {
-    const frame = { x: 1, y: 2, width: 4, height: 4 };
-    expect(computeTrim(frame, pixels(4, 4, { x: 0, y: 0, width: 0, height: 0 }))).toEqual(frame);
+  it('returns the whole grid when every pixel is transparent', () => {
+    expect(measureTrim(pixels(4, 4, { x: 0, y: 0, width: 0, height: 0 }), size)).toEqual({
+      width: 4,
+      height: 4,
+      trim: { x: 0, y: 0, width: 4, height: 4 },
+    });
   });
 
   it('honours an alpha threshold so anti-aliased fringe does not widen the box', () => {
     const view = pixels(4, 4, { x: 1, y: 1, width: 2, height: 2 });
     view.data[3] = 12; // faint pixel at (0,0)
-    const frame = { x: 0, y: 0, width: 4, height: 4 };
-    expect(computeTrim(frame, view, 0)).toEqual({ x: 0, y: 0, width: 3, height: 3 });
-    expect(computeTrim(frame, view, 16)).toEqual({ x: 1, y: 1, width: 2, height: 2 });
+    expect(measureTrim(view, size, 0).trim).toEqual({ x: 0, y: 0, width: 3, height: 3 });
+    expect(measureTrim(view, size, 16).trim).toEqual({ x: 1, y: 1, width: 2, height: 2 });
+  });
+
+  it('scales the trim triple into export space', () => {
+    const measured = { width: 16, height: 16, trim: { x: 4, y: 2, width: 8, height: 10 } };
+    expect(frameGeometry(measured, 0.5)).toEqual({
+      sourceSize: { width: 8, height: 8 },
+      spriteSourceSize: { x: 2, y: 1, width: 4, height: 5 },
+      trimmed: true,
+    });
+  });
+
+  it('takes sourceSize from the export plan when one is supplied', () => {
+    const measured = { width: 10, height: 10, trim: { x: 0, y: 0, width: 10, height: 10 } };
+    const geometry = frameGeometry(measured, 1, { width: 10, height: 10 });
+    expect(geometry.trimmed).toBe(false);
+    expect(geometry.spriteSourceSize).toEqual({ x: 0, y: 0, width: 10, height: 10 });
+  });
+
+  it('anchors the pivot at the bottom centre of the content', () => {
+    expect(defaultPivot({ width: 8, height: 8, trim: { x: 2, y: 3, width: 4, height: 4 } })).toEqual({
+      x: 0.5,
+      y: 0.875,
+    });
+  });
+});
+
+describe('packAtlas', () => {
+  it('packs tallest-first into power-of-two bounds with a gutter', () => {
+    const layout = packAtlas([{ width: 4, height: 4 }, { width: 8, height: 8 }]);
+    expect(layout).toEqual({
+      width: 8,
+      height: 16,
+      placements: [
+        { x: 0, y: 9, width: 4, height: 4 },
+        { x: 0, y: 0, width: 8, height: 8 },
+      ],
+    });
+  });
+
+  it('is deterministic and never overlaps, including for equal boxes', () => {
+    const boxes = [
+      { width: 12, height: 7 },
+      { width: 12, height: 7 },
+      { width: 3, height: 20 },
+      { width: 9, height: 7 },
+      { width: 1, height: 1 },
+    ];
+    const once = packAtlas(boxes);
+    expect(packAtlas(boxes)).toEqual(once);
+
+    for (let a = 0; a < once.placements.length; a++) {
+      for (let b = a + 1; b < once.placements.length; b++) {
+        const one = once.placements[a]!;
+        const two = once.placements[b]!;
+        const overlaps =
+          one.x < two.x + two.width &&
+          two.x < one.x + one.width &&
+          one.y < two.y + two.height &&
+          two.y < one.y + one.height;
+        expect({ a, b, overlaps }).toEqual({ a, b, overlaps: false });
+      }
+    }
+    for (const placement of once.placements) {
+      expect(placement.x + placement.width).toBeLessThanOrEqual(once.width);
+      expect(placement.y + placement.height).toBeLessThanOrEqual(once.height);
+    }
+  });
+
+  it('handles the empty and single-sprite cases', () => {
+    expect(packAtlas([])).toEqual({ width: 1, height: 1, placements: [] });
+    expect(packAtlas([{ width: 32, height: 32 }])).toEqual({
+      width: 32,
+      height: 32,
+      placements: [{ x: 0, y: 0, width: 32, height: 32 }],
+    });
   });
 });
 
@@ -542,6 +643,20 @@ describe('validateManifest', () => {
     expect(errorText(result)).toContain('missing required property "hash"');
   });
 
+  it('rejects a manifest with no atlas block', async () => {
+    const manifest = clone(await buildManifest(fixtureInput()));
+    delete asMutable(manifest)['atlas'];
+    expect(errorText(validateManifest(manifest))).toContain('missing required property "atlas"');
+  });
+
+  it('rejects a frame missing the trim triple', async () => {
+    for (const field of ['sourceSize', 'spriteSourceSize', 'trimmed', 'rotated', 'sourceFrame']) {
+      const manifest = clone(await buildManifest(fixtureInput()));
+      delete asMutable(first(manifest.frames))[field];
+      expect(errorText(validateManifest(manifest))).toContain(`missing required property "${field}"`);
+    }
+  });
+
   it('rejects an unknown property instead of silently dropping it', async () => {
     const manifest = clone(await buildManifest(fixtureInput()));
     asMutable(first(manifest.frames))['pivotY'] = 0.5;
@@ -554,31 +669,25 @@ describe('validateManifest', () => {
   it('rejects a malformed source hash', async () => {
     const manifest = clone(await buildManifest(fixtureInput()));
     asMutable(manifest.source)['hash'] = 'not-a-sha256';
-
-    const result = validateManifest(manifest);
-    expect(result.valid).toBe(false);
-    expect(errorText(result)).toContain('/source/hash');
+    expect(errorText(validateManifest(manifest))).toContain('/source/hash');
   });
 
   it('rejects an archive path that could escape the extraction directory', async () => {
     const manifest = clone(await buildManifest(fixtureInput()));
     first(manifest.frames).file = '../../etc/passwd';
-
-    const result = validateManifest(manifest);
-    expect(result.valid).toBe(false);
-    expect(errorText(result)).toContain('/frames/0/file');
+    expect(errorText(validateManifest(manifest))).toContain('/frames/0/file');
   });
 
-  it('rejects a wrong schema discriminator and a future version', async () => {
-    const base: SpriteManifest = clone(await buildManifest(fixtureInput()));
+  it('rejects a wrong schema discriminator and the superseded version 1', async () => {
+    const base: AtlasManifest = clone(await buildManifest(fixtureInput()));
 
     const wrongSchema = clone(base);
     asMutable(wrongSchema)['schema'] = 'texture-packer/atlas';
     expect(errorText(validateManifest(wrongSchema))).toContain('/schema');
 
-    const futureVersion = clone(base);
-    asMutable(futureVersion)['version'] = 2;
-    expect(errorText(validateManifest(futureVersion))).toContain('/version');
+    const oldVersion = clone(base);
+    asMutable(oldVersion)['version'] = 1;
+    expect(errorText(validateManifest(oldVersion))).toContain('/version');
   });
 
   it('rejects values that are not manifests at all', () => {
@@ -592,8 +701,6 @@ describe('validateManifest', () => {
 describe('exportArchive', () => {
   beforeAll(installCanvasShim);
 
-  const source = { name: 'sheet.png', width: 128, height: 128, hash: SOURCE_HASH };
-
   /** Two sprites the operator named the same, as animation frames usually are. */
   function duplicateNameSprites(): SpriteData[] {
     return [
@@ -602,17 +709,44 @@ describe('exportArchive', () => {
     ];
   }
 
+  async function buildFrom(sprites: SpriteData[]): Promise<AtlasManifest> {
+    return buildManifest({ sprites, source: SOURCE, options: DEFAULT_OPTIONS, scale: 1 });
+  }
+
+  it('writes an atlas, a manifest and one PNG per sprite', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+    const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 1 }));
+
+    expect(archiveEntries(zip)).toEqual([
+      'atlas.png',
+      'manifest.json',
+      'sprites/idle.png',
+      'sprites/idle_2.png',
+    ]);
+
+    const atlas = await entryBytes(zip, 'atlas.png');
+    expect(pngSize(atlas)).toEqual({ width: manifest.atlas.width, height: manifest.atlas.height });
+
+    // Each sprite's pixels really are at its declared atlas rectangle.
+    for (const frame of manifest.frames) {
+      const expected = frame.name === 'idle' ? [255, 0, 0, 255] : [0, 0, 255, 255];
+      expect(pngPixel(atlas, frame.frame.x, frame.frame.y)).toEqual(expected);
+    }
+    // …and the gutter between them is untouched.
+    const gap = first(manifest.frames);
+    expect(pngPixel(atlas, gap.frame.x, gap.frame.y + gap.frame.height)).toEqual([0, 0, 0, 0]);
+  });
+
   it('writes one distinct PNG per sprite when two sprites share a name', async () => {
     const sprites = duplicateNameSprites();
-    const manifest = await buildManifest({ sprites, source, options: DEFAULT_OPTIONS, scale: 1 });
+    const manifest = await buildFrom(sprites);
     expect(manifest.frames.map((frame) => frame.file)).toEqual([
       'sprites/idle.png',
       'sprites/idle_2.png',
     ]);
 
     const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 1 }));
-    expect(archiveEntries(zip)).toEqual(['manifest.json', 'sprites/idle.png', 'sprites/idle_2.png']);
-
     const one = await entryBytes(zip, 'sprites/idle.png');
     const two = await entryBytes(zip, 'sprites/idle_2.png');
     expect(pngSize(one)).toEqual({ width: 32, height: 32 });
@@ -626,47 +760,67 @@ describe('exportArchive', () => {
     expect(Buffer.compare(one, two)).not.toBe(0);
   });
 
-  it('writes every frame file and nothing else, including a scaled frame', async () => {
+  it('applies the trim: margins are cut from the pixels and restored by the triple', async () => {
     const sprites = [
-      canvasSprite('a', 'hero', { x: 0, y: 0, width: 32, height: 32 }, [10, 200, 90]),
-      canvasSprite('b', 'coin', { x: 40, y: 0, width: 16, height: 16 }, [200, 180, 20]),
-      canvasSprite('c', 'hero', { x: 0, y: 40, width: 8, height: 8 }, [90, 10, 200]),
+      canvasSprite('a', 'gem', { x: 0, y: 0, width: 16, height: 16 }, [20, 200, 60], {
+        x: 3,
+        y: 4,
+        width: 6,
+        height: 5,
+      }),
     ];
-    const manifest = await buildManifest({
-      sprites: [{ sprite: sprites[0]! }, { sprite: sprites[1]!, scale: 0.5 }, { sprite: sprites[2]! }],
-      source,
-      options: DEFAULT_OPTIONS,
-    });
+    const manifest = await buildFrom(sprites);
+    const frame = first(manifest.frames);
 
-    const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 'auto' }));
-    const expected = [...manifest.frames.map((frame) => frame.file), 'manifest.json'].sort();
-    expect(archiveEntries(zip)).toEqual(expected);
+    expect(frame.trimmed).toBe(true);
+    expect(frame.sourceSize).toEqual({ width: 16, height: 16 });
+    expect(frame.spriteSourceSize).toEqual({ x: 3, y: 4, width: 6, height: 5 });
 
-    for (const frame of manifest.frames) {
-      const bytes = await entryBytes(zip, frame.file);
-      expect({ file: frame.file, ...pngSize(bytes) }).toEqual({ file: frame.file, ...frame.size });
-    }
-    // The 16x16 crop exported at 0.5 really is halved on disk.
-    expect(pngSize(await entryBytes(zip, 'sprites/coin.png'))).toEqual({ width: 8, height: 8 });
+    const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 1 }));
+    const png = await entryBytes(zip, frame.file);
 
-    const shipped: unknown = JSON.parse(await (zip.file('manifest.json')?.async('string') ?? Promise.resolve('')));
-    expect(validateManifest(shipped).valid).toBe(true);
-    expect(serialiseManifest(manifest)).toBe(await zip.file('manifest.json')?.async('string'));
+    // Written CROPPED — 6x5, not the 16x16 padded region version 1 shipped.
+    expect(pngSize(png)).toEqual({ width: 6, height: 5 });
+    // Its top-left is the content's top-left, and the triple says where that was.
+    expect(pngPixel(png, 0, 0)).toEqual([20, 200, 60, 255]);
+    expect(pngPixel(png, 5, 4)).toEqual([20, 200, 60, 255]);
+    expect({
+      x: frame.spriteSourceSize.x,
+      y: frame.spriteSourceSize.y,
+      width: frame.sourceSize.width,
+      height: frame.sourceSize.height,
+    }).toEqual({ x: 3, y: 4, width: 16, height: 16 });
+  });
+
+  it('produces a byte-identical atlas and manifest on every run', async () => {
+    const runOne = await readArchive(await exportArchive({ sprites: duplicateNameSprites(), manifest: await buildFrom(duplicateNameSprites()), scale: 1 }));
+    const runTwo = await readArchive(await exportArchive({ sprites: duplicateNameSprites(), manifest: await buildFrom(duplicateNameSprites()), scale: 1 }));
+
+    expect(Buffer.compare(await entryBytes(runOne, 'atlas.png'), await entryBytes(runTwo, 'atlas.png'))).toBe(0);
+    expect(await entryBytes(runOne, 'manifest.json')).toEqual(await entryBytes(runTwo, 'manifest.json'));
   });
 
   it('refuses to emit an archive when the manifest is invalid', async () => {
     const sprites = duplicateNameSprites();
-    const manifest = await buildManifest({ sprites, source, options: DEFAULT_OPTIONS, scale: 1 });
+    const manifest = await buildFrom(sprites);
     first(manifest.frames).pivot.y = 1.5;
 
     await expect(exportArchive({ sprites, manifest, scale: 1 })).rejects.toThrow(/pivot\/y/);
   });
 
+  it('refuses to write when the manifest geometry does not match the pixels', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+    first(manifest.frames).spriteSourceSize = { x: 4, y: 4, width: 32, height: 32 };
+
+    await expect(exportArchive({ sprites, manifest, scale: 1 })).rejects.toThrow(/trims to/);
+  });
+
   it('refuses to write when sprites and frames are out of step', async () => {
     const sprites = duplicateNameSprites();
-    const manifest = await buildManifest({ sprites, source, options: DEFAULT_OPTIONS, scale: 1 });
+    const manifest = await buildFrom(sprites);
 
-    await expect(exportArchive({ sprites: [sprites[0]!], manifest, scale: 1 })).rejects.toThrow(
+    await expect(exportArchive({ sprites: [first(sprites)], manifest, scale: 1 })).rejects.toThrow(
       /describes 2 frame\(s\) but 1 sprite\(s\)/,
     );
 
@@ -677,9 +831,23 @@ describe('exportArchive', () => {
     );
   });
 
-  it('passes the reference adapter — the real export, not a hand-built fixture', async () => {
+  it('refuses to export under a scale policy the manifest was not planned for', async () => {
     const sprites = duplicateNameSprites();
-    const manifest = await buildManifest({ sprites, source, options: DEFAULT_OPTIONS, scale: 1 });
+    const manifest = await buildFrom(sprites);
+    await expect(exportArchive({ sprites, manifest, scale: 2 })).rejects.toThrow(/planned at scale 1/);
+  });
+
+  it('passes the reference adapter — the real export, not a hand-built fixture', async () => {
+    const sprites = [
+      canvasSprite('a', 'idle', { x: 0, y: 0, width: 32, height: 32 }, [255, 0, 0]),
+      canvasSprite('b', 'gem', { x: 40, y: 0, width: 16, height: 16 }, [20, 200, 60], {
+        x: 3,
+        y: 4,
+        width: 6,
+        height: 5,
+      }),
+    ];
+    const manifest = await buildFrom(sprites);
     const blob = await exportArchive({ sprites, manifest, scale: 1 });
 
     const result = runAdapter(Buffer.from(await blob.arrayBuffer()));
@@ -687,17 +855,33 @@ describe('exportArchive', () => {
     expect(result.code).toBe(0);
   });
 
-  it('fails the reference adapter once the archive is tampered with', async () => {
+  it('fails the reference adapter when two atlas rectangles are made to overlap', async () => {
     const sprites = duplicateNameSprites();
-    const manifest = await buildManifest({ sprites, source, options: DEFAULT_OPTIONS, scale: 1 });
+    const manifest = await buildFrom(sprites);
     const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 1 }));
 
     const tampered = clone(manifest);
-    first(tampered.frames).size = { width: 64, height: 64 };
+    const [one, two] = tampered.frames;
+    if (!one || !two) throw new Error('expected two frames');
+    two.frame = { ...two.frame, x: one.frame.x, y: one.frame.y };
     zip.file('manifest.json', serialiseManifest(tampered));
 
     const result = runAdapter(await zip.generateAsync({ type: 'nodebuffer' }));
-    expect(result.output).toContain('size mismatch');
+    expect(result.output).toContain('overlaps');
+    expect(result.code).toBe(1);
+  });
+
+  it('fails the reference adapter when the atlas size is misdeclared', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+    const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 1 }));
+
+    const tampered = clone(manifest);
+    tampered.atlas = { ...tampered.atlas, width: tampered.atlas.width * 2 };
+    zip.file('manifest.json', serialiseManifest(tampered));
+
+    const result = runAdapter(await zip.generateAsync({ type: 'nodebuffer' }));
+    expect(result.output).toContain('manifest says the atlas is');
     expect(result.code).toBe(1);
   });
 });

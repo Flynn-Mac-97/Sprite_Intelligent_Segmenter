@@ -13,7 +13,7 @@
  */
 
 import Ajv2020, { type ErrorObject } from 'ajv/dist/2020.js';
-import type { SpriteManifest } from '../contracts';
+import type { AtlasManifest } from './build';
 import schemaDocument from '../../../schema/sprite-manifest.schema.json';
 
 export type ManifestValidationResult = { valid: true } | { valid: false; errors: string[] };
@@ -63,7 +63,7 @@ export function validateManifest(value: unknown): ManifestValidationResult {
  * Narrowing wrapper for callers that would otherwise cast. Throws with the full
  * error list, which is what an export path wants: never ship an invalid file.
  */
-export function assertValidManifest(value: unknown): asserts value is SpriteManifest {
+export function assertValidManifest(value: unknown): asserts value is AtlasManifest {
   const result = validateManifest(value);
   if (!result.valid) {
     throw new Error(`Invalid sprite manifest:\n  - ${result.errors.join('\n  - ')}`);

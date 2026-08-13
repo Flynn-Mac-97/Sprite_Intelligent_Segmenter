@@ -2,10 +2,10 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Flynn-Mac-97/Sprite_Intelligent_Segmenter/schema/sprite-manifest.schema.json",
   "title": "Sprite Segmenter manifest",
-  "description": "Engine-neutral description of one export archive produced by Sprite Intelligent Segmenter. The archive contains this document as `manifest.json` plus one PNG per frame at the path given by `frames[].file`. Everything an importer needs to place a sprite is here: the region it was cut from (`frame`), the tight content bounds inside that region (`trimmed`), the anchor point (`pivot`), the exported pixel size (`size`), and the provenance of any AI-generated pixels. Coordinates are integer pixels with the origin at the TOP-LEFT of the source image, x rightwards and y downwards. This file describes manifest version 1.",
+  "description": "Engine-neutral description of one export archive produced by Sprite Intelligent Segmenter. The archive contains this document as `manifest.json`, a packed texture at `atlas.file`, and one loose PNG per frame at `frames[].file`. Everything an importer needs is here: where each sprite sits in the atlas (`frame`), how it was trimmed (`trimmed`, `spriteSourceSize`, `sourceSize`), where it came from on the imported sheet (`sourceFrame`), its anchor (`pivot`), and the provenance of any generated pixels. Coordinates are integer pixels, origin TOP-LEFT, x rightwards and y downwards.\n\nVERSION 2 (this document). Changes from version 1: frames are packed into a single `atlas.png` and `frame` now addresses the ATLAS rather than the source sheet — version 1 emitted loose PNGs only and a manifest that could not be loaded without the original sheet. The source-sheet region moved to `sourceFrame`. Trim is now APPLIED to the written pixels rather than merely reported, so `trimmed` became a boolean and the rect it used to hold is expressed the way atlas importers expect it, as `spriteSourceSize` within `sourceSize`. `rotated` is always written explicitly. The redundant `size` field was removed: a frame's pixel size is `frame.width` x `frame.height`.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema", "version", "generator", "source", "options", "frames"],
+  "required": ["schema", "version", "generator", "source", "atlas", "options", "frames"],
   "properties": {
     "schema": {
       "description": "Format discriminator. Read this before anything else; a document without it is not a sprite-segmenter manifest.",
@@ -13,9 +13,9 @@
       "const": "sprite-segmenter/manifest"
     },
     "version": {
-      "description": "Manifest format version. This schema document validates version 1 only; a reader that sees a higher number should either fetch the matching schema or refuse the file rather than guess.",
+      "description": "Manifest format version. This schema document validates version 2 only; a reader that sees a different number should fetch the matching schema rather than guess, because `frame` changed coordinate space between 1 and 2.",
       "type": "integer",
-      "const": 1
+      "const": 2
     },
     "generator": {
       "description": "The tool that wrote this manifest. Informational only - never branch on it.",
@@ -28,7 +28,7 @@
       }
     },
     "source": {
-      "description": "The imported sprite sheet every `frames[].frame` rectangle is expressed in.",
+      "description": "The imported sprite sheet every `frames[].sourceFrame` rectangle is expressed in. The sheet itself is NOT in the archive; this block exists so a frame can be traced back to it.",
       "type": "object",
       "additionalProperties": false,
       "required": ["name", "width", "height", "hash"],
@@ -44,6 +44,27 @@
         "hash": {
           "$ref": "#/$defs/sha256",
           "description": "SHA-256 of the imported source file bytes. Re-import the same file and this value repeats, which is how a downstream pipeline detects that a sheet changed under it."
+        }
+      }
+    },
+    "atlas": {
+      "description": "The packed texture this manifest indexes. Every `frames[].frame` is a rectangle inside it. Load this one image, then blit sub-rectangles: that is the whole import.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "width", "height"],
+      "properties": {
+        "file": {
+          "$ref": "#/$defs/archivePath",
+          "description": "Path of the atlas PNG inside the archive.",
+          "examples": ["atlas.png"]
+        },
+        "width": {
+          "$ref": "#/$defs/positiveInteger",
+          "description": "Atlas width in pixels. Always a power of two, and always equal to the real pixel width of the PNG at `file`."
+        },
+        "height": {
+          "$ref": "#/$defs/positiveInteger",
+          "description": "Atlas height in pixels. Always a power of two, and always equal to the real pixel height of the PNG at `file`."
         }
       }
     },
@@ -70,12 +91,12 @@
           "maximum": 120
         },
         "minSpriteSize": {
-          "description": "Minimum opaque-pixel area for a connected component to count as a sprite.",
+          "description": "Minimum opaque-pixel AREA for a connected component to count as a sprite. Not a side length.",
           "type": "number",
           "minimum": 0
         },
         "padding": {
-          "description": "Extra pixels added around each detected bounding box.",
+          "description": "Extra pixels added around each detected bounding box, before trimming.",
           "type": "number",
           "minimum": 0
         },
@@ -114,7 +135,7 @@
       }
     },
     "frames": {
-      "description": "One entry per exported sprite, in the order the tool exported them. Order is stable for a given input but carries no semantics - match frames by `name`, never by index. `name` values are unique within a manifest, as are `file` values.",
+      "description": "One entry per exported sprite, in the order the tool exported them. Order is stable for a given input but carries no semantics - match frames by `name`, never by index. `name` values are unique within a manifest, as are `file` values, and no two `frame` rectangles overlap.",
       "type": "array",
       "items": { "$ref": "#/$defs/frame" }
     }
@@ -133,14 +154,31 @@
       "type": "string",
       "pattern": "^[0-9a-fA-F]{64}$"
     },
+    "archivePath": {
+      "description": "Path inside the archive, relative to its root, always using forward slashes. Never absolute and never containing a `..` segment, so it is safe to join onto an extraction directory.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
+      "not": { "pattern": "(^|/)\\.\\.(/|$)" }
+    },
     "rect": {
-      "description": "Axis-aligned rectangle in source-image pixels, origin top-left. Covers x .. x+width-1 and y .. y+height-1 inclusive.",
+      "description": "Axis-aligned rectangle in integer pixels, origin top-left. Covers x .. x+width-1 and y .. y+height-1 inclusive.",
       "type": "object",
       "additionalProperties": false,
       "required": ["x", "y", "width", "height"],
       "properties": {
         "x": { "$ref": "#/$defs/nonNegativeInteger" },
         "y": { "$ref": "#/$defs/nonNegativeInteger" },
+        "width": { "$ref": "#/$defs/positiveInteger" },
+        "height": { "$ref": "#/$defs/positiveInteger" }
+      }
+    },
+    "size": {
+      "description": "Pixel dimensions.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
         "width": { "$ref": "#/$defs/positiveInteger" },
         "height": { "$ref": "#/$defs/positiveInteger" }
       }
@@ -177,10 +215,23 @@
       }
     },
     "frame": {
-      "description": "One exported sprite. Two constraints cannot be expressed in JSON Schema and are checked by the reference adapter instead: `trimmed` must lie wholly inside `frame`, and the referenced PNG's pixel dimensions must equal `size`.",
+      "description": "One exported sprite.\n\nTo place it: take the atlas sub-rectangle `frame`, and draw it at `spriteSourceSize.x, spriteSourceSize.y` within a `sourceSize` box. That two-step is what makes trimming invisible to the importer — the transparent margin the exporter removed is restored by the offset instead of by pixels.\n\nFour constraints cannot be expressed in JSON Schema and are checked by the reference adapter instead: `frame` lies inside the atlas, no two frames overlap, `spriteSourceSize` lies inside `sourceSize`, and `frame`'s dimensions equal `spriteSourceSize`'s (swapped when `rotated`).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["name", "file", "frame", "trimmed", "pivot", "size", "scale", "sourceHash", "origin"],
+      "required": [
+        "name",
+        "file",
+        "frame",
+        "rotated",
+        "trimmed",
+        "spriteSourceSize",
+        "sourceSize",
+        "sourceFrame",
+        "pivot",
+        "scale",
+        "sourceHash",
+        "origin"
+      ],
       "properties": {
         "name": {
           "description": "Operator-visible sprite name. Unique within the manifest; the natural key for an importer.",
@@ -189,39 +240,42 @@
           "examples": ["hero_idle_01"]
         },
         "file": {
-          "description": "Path of this frame's PNG inside the archive, relative to the archive root and always using forward slashes. Never absolute and never containing a `..` segment, so it is safe to join onto an extraction directory.",
-          "type": "string",
-          "minLength": 1,
-          "pattern": "^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$",
-          "not": { "pattern": "(^|/)\\.\\.(/|$)" },
+          "$ref": "#/$defs/archivePath",
+          "description": "Path of this frame's standalone PNG inside the archive. Identical pixels to the frame's atlas rectangle, provided for tools that want one file per sprite; an atlas importer can ignore it.",
           "examples": ["sprites/hero_idle_01.png"]
         },
         "frame": {
           "$ref": "#/$defs/rect",
-          "description": "The region this sprite was cut from, in source-image space, padding included. This is the rectangle to highlight when showing where a sprite came from."
+          "description": "This sprite's rectangle in ATLAS space — the sub-image to blit. Its size is the TRIMMED size, not the original sprite size."
+        },
+        "rotated": {
+          "description": "Whether the sprite was rotated 90 degrees clockwise when packed. This generator never rotates and always writes false, but the field is always present so an importer never has to assume. When true, `frame.width` equals `spriteSourceSize.height` and vice versa.",
+          "type": "boolean"
         },
         "trimmed": {
+          "description": "Whether transparent margin was removed from the written pixels. When false, `spriteSourceSize` covers all of `sourceSize` and the frame can be drawn without offsetting.",
+          "type": "boolean"
+        },
+        "spriteSourceSize": {
           "$ref": "#/$defs/rect",
-          "description": "Tight bounds of the opaque content inside `frame`, in the SAME source-image space. Equals `frame` when the sprite fills its region or when transparency could not be measured. Use it to place a sprite without its empty margin: the offset within the frame is `trimmed.x - frame.x`, `trimmed.y - frame.y`."
+          "description": "Where the trimmed pixels sit inside the untrimmed sprite, in export-scaled pixels. `x`/`y` are the transparent margin that was cut from the left and top; `width`/`height` match `frame`."
+        },
+        "sourceSize": {
+          "$ref": "#/$defs/size",
+          "description": "The untrimmed sprite's pixel size after export scaling — the box `spriteSourceSize` is positioned within. This is the size to reserve in a layout, and the size the sprite occupied before trimming."
+        },
+        "sourceFrame": {
+          "$ref": "#/$defs/rect",
+          "description": "The region this sprite was cut from on the imported sheet, in source-image space, padding included. Not needed to draw the sprite; it is what lets a frame be traced back to `source`, and it is the rectangle to highlight when showing an operator where a sprite came from. (In version 1 this rectangle was called `frame`.)"
         },
         "pivot": {
-          "description": "Anchor point in normalised frame space: 0,0 is the top-left corner of `frame` and 1,1 its bottom-right. The default is the bottom-centre of `trimmed`, which puts a character's feet on the ground regardless of empty margin. Multiply by `size` to get the pivot in exported pixels.",
+          "description": "Anchor point normalised over `sourceSize`: 0,0 is the untrimmed sprite's top-left and 1,1 its bottom-right. The default is the bottom-centre of the sprite's opaque content, which keeps a character's feet on the ground and a prop's base on its tile no matter how much empty space the detector left above. To draw a sprite anchored at a world position, place `frame` at `world.x - pivot.x * sourceSize.width + spriteSourceSize.x` and `world.y - pivot.y * sourceSize.height + spriteSourceSize.y`.",
           "type": "object",
           "additionalProperties": false,
           "required": ["x", "y"],
           "properties": {
             "x": { "type": "number", "minimum": 0, "maximum": 1 },
             "y": { "type": "number", "minimum": 0, "maximum": 1 }
-          }
-        },
-        "size": {
-          "description": "Pixel dimensions of the PNG at `file`, after export scaling. This is authoritative: an importer should never have to decode the PNG to learn its size.",
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["width", "height"],
-          "properties": {
-            "width": { "$ref": "#/$defs/positiveInteger" },
-            "height": { "$ref": "#/$defs/positiveInteger" }
           }
         },
         "scale": {

@@ -13,11 +13,14 @@
  *   1. the archive opens and contains `manifest.json`;
  *   2. `manifest.json` is JSON and validates against
  *      `schema/sprite-manifest.schema.json` (draft 2020-12);
- *   3. for every frame: the PNG at `frames[].file` exists in the archive, is a
- *      real PNG, and its pixel dimensions equal `frames[].size`;
- *   4. `trimmed` lies wholly inside `frame`;
- *   5. `pivot.x` and `pivot.y` are within 0..1;
- *   6. names and files are unique, and nothing in `sprites/` is orphaned.
+ *   3. the atlas PNG exists and its real pixel size matches `atlas`;
+ *   4. for every frame: `frame` lies inside the atlas, the standalone PNG at
+ *      `frames[].file` exists and matches `frame`'s dimensions,
+ *      `spriteSourceSize` lies inside `sourceSize`, `frame`'s dimensions agree
+ *      with `spriteSourceSize` (swapped when `rotated`), `trimmed` agrees with
+ *      the offsets, and `pivot` is within 0..1;
+ *   5. no two frames overlap in the atlas;
+ *   6. names and files are unique, and nothing in the archive is orphaned.
  *
  * Deliberately standalone: it reads the schema from disk and re-implements the
  * error formatting rather than importing the app's TypeScript, so it keeps
@@ -111,12 +114,41 @@ async function main() {
   );
   report.note(`generator: ${manifest.generator.name} ${manifest.generator.version}`);
   report.note(`source:    ${manifest.source.name} ${manifest.source.width}x${manifest.source.height}`);
+  report.note(`atlas:     ${manifest.atlas.file} ${manifest.atlas.width}x${manifest.atlas.height}`);
   report.note(`schema:    ${schema.$id}`);
 
+  await checkAtlas(zip, manifest, report);
   await checkFrames(zip, manifest, report);
+  checkOverlaps(manifest, report);
   checkArchiveHygiene(entries, manifest, report);
 
   return report.finish();
+}
+
+/** The atlas is the whole point of the archive: it must exist and be the size claimed. */
+async function checkAtlas(zip, manifest, report) {
+  const entry = zip.file(manifest.atlas.file);
+  if (!entry) {
+    report.step('atlas present', null, `"${manifest.atlas.file}" is not in the archive`);
+    return;
+  }
+
+  const png = await entry.async('nodebuffer');
+  const size = readPngSize(png);
+  if (!size) {
+    report.step('atlas present', null, `"${manifest.atlas.file}" is not a PNG (${png.length} bytes)`);
+    return;
+  }
+  if (size.width !== manifest.atlas.width || size.height !== manifest.atlas.height) {
+    report.step(
+      'atlas present',
+      null,
+      `manifest says the atlas is ${manifest.atlas.width}x${manifest.atlas.height}, ` +
+        `"${manifest.atlas.file}" is ${size.width}x${size.height}`,
+    );
+    return;
+  }
+  report.step('atlas present', `${size.width}x${size.height}, ${(png.length / 1024).toFixed(1)} KiB`);
 }
 
 async function checkFrames(zip, manifest, report) {
@@ -136,40 +168,98 @@ async function checkFrames(zip, manifest, report) {
       dimensions = readPngSize(png);
       if (!dimensions) {
         problems.push(`file "${frame.file}" is not a PNG (bad signature or truncated IHDR, ${png.length} bytes)`);
-      } else if (dimensions.width !== frame.size.width || dimensions.height !== frame.size.height) {
+      } else if (dimensions.width !== frame.frame.width || dimensions.height !== frame.frame.height) {
         problems.push(
-          `size mismatch: manifest says ${frame.size.width}x${frame.size.height}, ` +
+          `size mismatch: the atlas rectangle is ${frame.frame.width}x${frame.frame.height}, ` +
             `"${frame.file}" is ${dimensions.width}x${dimensions.height}`,
         );
       }
     }
 
+    for (const problem of atlasProblems(frame, manifest.atlas)) problems.push(problem);
     for (const problem of trimProblems(frame)) problems.push(problem);
     for (const problem of pivotProblems(frame)) problems.push(problem);
 
     const shown = dimensions ? `${dimensions.width}x${dimensions.height}` : '-';
-    report.frame(label, frame.file, shown, problems);
+    report.frame(label, rectText(frame.frame), shown, problems);
   }
 }
 
-/** `trimmed` must lie wholly inside `frame`. */
-function trimProblems(frame) {
+/** Every frame rectangle must lie inside the atlas it indexes. */
+function atlasProblems(frame, atlas) {
   const problems = [];
-  const box = frame.trimmed;
-  const outer = frame.frame;
-  const insideLeft = box.x >= outer.x;
-  const insideTop = box.y >= outer.y;
-  const insideRight = box.x + box.width <= outer.x + outer.width;
-  const insideBottom = box.y + box.height <= outer.y + outer.height;
-
-  if (!insideLeft || !insideTop || !insideRight || !insideBottom) {
+  const rect = frame.frame;
+  if (rect.x + rect.width > atlas.width || rect.y + rect.height > atlas.height) {
     problems.push(
-      `trimmed ${rectText(box)} is not inside frame ${rectText(outer)}` +
-        ` (overflow:${insideLeft ? '' : ' left'}${insideTop ? '' : ' top'}` +
-        `${insideRight ? '' : ' right'}${insideBottom ? '' : ' bottom'})`,
+      `frame ${rectText(rect)} extends past the ${atlas.width}x${atlas.height} atlas`,
     );
   }
   return problems;
+}
+
+/**
+ * The trim triple has to be self-consistent, or an importer restoring the
+ * margin will place the sprite wrong: `spriteSourceSize` inside `sourceSize`,
+ * `frame` the same size as `spriteSourceSize` (swapped when rotated), and the
+ * `trimmed` flag agreeing with whether anything was actually cut.
+ */
+function trimProblems(frame) {
+  const problems = [];
+  const box = frame.spriteSourceSize;
+  const source = frame.sourceSize;
+
+  if (box.x + box.width > source.width || box.y + box.height > source.height) {
+    problems.push(
+      `spriteSourceSize ${rectText(box)} does not fit its ${source.width}x${source.height} sourceSize`,
+    );
+  }
+
+  const expectedWidth = frame.rotated ? box.height : box.width;
+  const expectedHeight = frame.rotated ? box.width : box.height;
+  if (frame.frame.width !== expectedWidth || frame.frame.height !== expectedHeight) {
+    problems.push(
+      `frame is ${frame.frame.width}x${frame.frame.height} but spriteSourceSize is ` +
+        `${box.width}x${box.height}${frame.rotated ? ' (rotated, so they should be swapped)' : ''}`,
+    );
+  }
+
+  const fills = box.x === 0 && box.y === 0 && box.width === source.width && box.height === source.height;
+  if (frame.trimmed === fills) {
+    problems.push(
+      frame.trimmed
+        ? 'trimmed is true but spriteSourceSize covers the whole sourceSize — nothing was cut'
+        : `trimmed is false but spriteSourceSize ${rectText(box)} does not cover the whole ` +
+          `${source.width}x${source.height} sourceSize`,
+    );
+  }
+
+  return problems;
+}
+
+/** Two frames sharing atlas pixels means one of them draws the other's content. */
+function checkOverlaps(manifest, report) {
+  report.section('atlas layout');
+
+  const problems = [];
+  for (let a = 0; a < manifest.frames.length; a++) {
+    for (let b = a + 1; b < manifest.frames.length; b++) {
+      const one = manifest.frames[a];
+      const two = manifest.frames[b];
+      if (rectsOverlap(one.frame, two.frame)) {
+        problems.push(
+          `"${one.name}" ${rectText(one.frame)} overlaps "${two.name}" ${rectText(two.frame)}`,
+        );
+      }
+    }
+  }
+
+  report.check('no two frames overlap', problems.length === 0, problems);
+}
+
+function rectsOverlap(a, b) {
+  return (
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+  );
 }
 
 /** `pivot` is normalised frame space, so both axes must be within 0..1. */
@@ -187,7 +277,7 @@ function pivotProblems(frame) {
 function checkArchiveHygiene(entries, manifest, report) {
   report.section('archive hygiene');
 
-  const referenced = new Set(manifest.frames.map((frame) => frame.file));
+  const referenced = new Set([manifest.atlas.file, ...manifest.frames.map((frame) => frame.file)]);
   const orphans = entries.filter((entry) => entry !== MANIFEST_ENTRY && !referenced.has(entry));
   report.check(
     'every archive entry is referenced',
@@ -211,15 +301,15 @@ function checkArchiveHygiene(entries, manifest, report) {
 
   const outside = manifest.frames.filter(
     (frame) =>
-      frame.frame.x + frame.frame.width > manifest.source.width ||
-      frame.frame.y + frame.frame.height > manifest.source.height,
+      frame.sourceFrame.x + frame.sourceFrame.width > manifest.source.width ||
+      frame.sourceFrame.y + frame.sourceFrame.height > manifest.source.height,
   );
   report.check(
-    'frames fit the source sheet',
+    'source regions fit the sheet',
     outside.length === 0,
     outside.map(
       (frame) =>
-        `"${frame.name}" frame ${rectText(frame.frame)} extends past the ` +
+        `"${frame.name}" sourceFrame ${rectText(frame.sourceFrame)} extends past the ` +
         `${manifest.source.width}x${manifest.source.height} source (padding at the sheet edge?)`,
     ),
     /* warnOnly */ true,

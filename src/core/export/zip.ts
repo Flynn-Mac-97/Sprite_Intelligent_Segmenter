@@ -1,20 +1,41 @@
 /**
  * Archive export (TARGET.md outcome 1).
  *
- * Writes the deliverable a tools engineer receives: one PNG per selected sprite
- * under `sprites/`, plus the `manifest.json` that describes them. The archive
- * and the manifest are produced from the same numbers, so `frames[].file` names
- * an entry that exists and `frames[].size` is the size that entry really has —
- * the two invariants `tools/reference-adapter.mjs` re-checks from the outside.
+ * Writes the deliverable a tools engineer receives:
+ *
+ *   atlas.png          every selected sprite packed into one texture
+ *   sprites/<name>.png the same pixels again, one file per sprite
+ *   manifest.json      where each sprite sits in the atlas, and how to place it
+ *
+ * The atlas is what makes the export loadable on its own: version 1 emitted
+ * loose PNGs and a manifest whose rectangles indexed a source sheet that was
+ * not in the archive, so no importer could consume it without the original
+ * file. Now `frames[].frame` addresses `atlas.png`, which is right there.
+ *
+ * Trim is APPLIED here, not merely described: each sprite is cropped to its
+ * opaque bounds before it is packed, and the margin that was cut is recorded as
+ * `spriteSourceSize` inside `sourceSize` so an importer can put it back. The
+ * geometry is recomputed from the pixels and checked against the manifest
+ * before anything is written, so the bytes and the document cannot disagree.
  *
  * Browser-only module: it uses DOM canvases and `Blob`. The worker builds
  * manifests (see `../manifest/build.ts`), never archives.
  */
 
 import JSZip from 'jszip';
-import type { ManifestFrame, SpriteAlternative, SpriteData, SpriteManifest } from '../contracts';
-import type { PixelBuffer } from '../imageOps';
-import { activeAlternative, baseFrameName, scaledSize, serialiseManifest } from '../manifest/build';
+import type { SpriteAlternative, SpriteData } from '../contracts';
+import { cropPixels, type PixelBuffer } from '../imageOps';
+import {
+  DEFAULT_ALPHA_THRESHOLD,
+  activeAlternative,
+  baseFrameName,
+  frameGeometry,
+  measureTrim,
+  scaledSize,
+  serialiseManifest,
+  type AtlasFrame,
+  type AtlasManifest,
+} from '../manifest/build';
 import { assertValidManifest } from '../manifest/schema';
 // The ported scaler is the pipeline workstream's; it keeps the legacy policy
 // (`resolveExportScale` + nearest-neighbour) but works on `PixelBuffer` rather
@@ -38,19 +59,25 @@ export interface ExportArchiveInput {
    */
   sprites: SpriteData[];
   /** Manifest describing exactly these sprites, from `buildManifest`. */
-  manifest: SpriteManifest;
+  manifest: AtlasManifest;
   /**
-   * Export scale policy, used only as a fallback: a frame that already records
-   * a `scale` wins, because the manifest is the contract and its `size` must
-   * keep matching the PNG.
+   * The export scale policy the manifest was planned under. Pixels follow each
+   * frame's own `scale`; this is checked against them so a caller cannot
+   * export under one policy a manifest that was planned under another.
    */
-  scale: number | 'auto';
+  scale?: number | 'auto';
+  /**
+   * Alpha threshold used when the manifest was built. Must match, or the trim
+   * recomputed here will disagree with the manifest and the export will refuse
+   * to run rather than write mismatched pixels.
+   */
+  alphaThreshold?: number;
 }
 
 export interface ExportPlanEntry {
   /** Nearest-neighbour factor resolved for this sprite. */
   scale: number;
-  /** Pixel size the sprite will be written at. */
+  /** UNTRIMMED pixel size at that scale — the manifest's `sourceSize`. */
   size: { width: number; height: number };
 }
 
@@ -84,19 +111,24 @@ export async function resolveExportPlan(
 /**
  * Build the export archive.
  *
- * Every sprite is written at the path its manifest frame declares, so an
- * importer can resolve `frames[].file` without guessing at a naming rule.
+ * Every sprite is written at the path its manifest frame declares, and blitted
+ * into the atlas at the rectangle its frame declares, so an importer can
+ * resolve either without guessing at a naming or packing rule.
  */
 export async function exportArchive(input: ExportArchiveInput): Promise<Blob> {
-  const { sprites, manifest, scale } = input;
+  const { sprites, manifest } = input;
+  const threshold = input.alphaThreshold ?? DEFAULT_ALPHA_THRESHOLD;
 
   // Validate before a single pixel is encoded. Putting this here rather than in
   // the caller means an invalid manifest cannot reach a user's disk by way of a
   // code path that forgot to check.
   assertValidManifest(manifest);
+  assertScalePolicy(manifest, input.scale);
 
   const zip = new JSZip();
   const frames = matchFrames(sprites, manifest.frames);
+  const atlas = createCanvas(manifest.atlas.width, manifest.atlas.height);
+  const atlasContext = context2d(atlas);
 
   for (let index = 0; index < sprites.length; index++) {
     const sprite = sprites[index];
@@ -104,34 +136,19 @@ export async function exportArchive(input: ExportArchiveInput): Promise<Blob> {
     if (!sprite || !frame) {
       throw new Error(`No manifest frame for sprite at index ${index}; the archive would be missing a PNG.`);
     }
+    if (frame.rotated) {
+      throw new Error(`Frame "${frame.name}" is marked rotated; this exporter does not pack rotated frames.`);
+    }
 
     const canvas = await alternativeCanvas(activeAlternative(sprite));
-    if (!canvas) {
-      throw new Error(`Sprite "${sprite.name}" has no pixels to export.`);
-    }
+    if (!canvas) throw new Error(`Sprite "${sprite.name}" has no pixels to export.`);
 
-    // The frame's own scale wins: the manifest is the contract and its `size`
-    // has to keep matching the PNG. `scale` only covers a sprite the manifest
-    // planned without one.
-    let resolved = frame.scale;
-    let pixels: PixelBuffer | null = null;
-    if (!(resolved > 0)) {
-      pixels = readPixels(canvas);
-      resolved = resolveExportScale(pixels, scale);
-    }
-
-    const output = resolved === 1 ? canvas : writePixels(scaleNearest(pixels ?? readPixels(canvas), resolved));
-    if (output.width !== frame.size.width || output.height !== frame.size.height) {
-      throw new Error(
-        `Sprite "${sprite.name}" exports at ${output.width}x${output.height} but its manifest frame ` +
-          `declares ${frame.size.width}x${frame.size.height}. Build the manifest from the same export plan ` +
-          '(see resolveExportPlan) so size and pixels cannot disagree.',
-      );
-    }
-
+    const output = renderFrame(canvas, frame, threshold, sprite.name);
     zip.file(frame.file, await canvasToPngBytes(output), { date: ARCHIVE_DATE });
+    atlasContext.drawImage(output, frame.frame.x, frame.frame.y, frame.frame.width, frame.frame.height);
   }
 
+  zip.file(manifest.atlas.file, await canvasToPngBytes(atlas), { date: ARCHIVE_DATE });
   zip.file(MANIFEST_ENTRY, serialiseManifest(manifest), { date: ARCHIVE_DATE });
 
   // Bytes in, bytes out. JSZip's Blob paths lean on `FileReader`, which the
@@ -146,23 +163,84 @@ export async function exportArchive(input: ExportArchiveInput): Promise<Blob> {
 }
 
 /**
+ * Crop, scale and verify one sprite.
+ *
+ * The trim is measured again here rather than taken on trust, and compared
+ * field by field with the manifest. That is the only way the written pixels and
+ * the geometry describing them can be guaranteed to agree: a manifest built
+ * from different pixels, a different alpha threshold, or a stale sprite fails
+ * loudly instead of producing an atlas whose rectangles are subtly wrong.
+ */
+function renderFrame(
+  canvas: HTMLCanvasElement,
+  frame: AtlasFrame,
+  alphaThreshold: number,
+  spriteName: string,
+): HTMLCanvasElement {
+  const buffer = readPixels(canvas);
+  const measured = measureTrim(buffer, { width: buffer.width, height: buffer.height }, alphaThreshold);
+  const geometry = frameGeometry(measured, frame.scale, frame.sourceSize);
+
+  if (!sameRect(geometry.spriteSourceSize, frame.spriteSourceSize) || geometry.trimmed !== frame.trimmed) {
+    throw new Error(
+      `Sprite "${spriteName}" trims to ${rectText(geometry.spriteSourceSize)} (trimmed=${geometry.trimmed}) ` +
+        `but its manifest frame declares ${rectText(frame.spriteSourceSize)} (trimmed=${frame.trimmed}). ` +
+        'Build the manifest from the pixels you are exporting, with the same alphaThreshold.',
+    );
+  }
+
+  const { trim } = measured;
+  const untouched = !frame.trimmed && frame.scale === 1;
+  const output = untouched
+    ? canvas
+    : writePixels(
+        frame.scale === 1
+          ? cropPixels(buffer, trim.x, trim.y, trim.width, trim.height)
+          : scaleNearest(cropPixels(buffer, trim.x, trim.y, trim.width, trim.height), frame.scale),
+      );
+
+  if (output.width !== frame.frame.width || output.height !== frame.frame.height) {
+    throw new Error(
+      `Sprite "${spriteName}" exports at ${output.width}x${output.height} but its atlas rectangle is ` +
+        `${frame.frame.width}x${frame.frame.height}.`,
+    );
+  }
+  return output;
+}
+
+/**
+ * A fixed export scale must match every frame's. `auto` is exempt: it is the
+ * policy that lets frames differ.
+ */
+function assertScalePolicy(manifest: AtlasManifest, scale: number | 'auto' | undefined): void {
+  if (typeof scale !== 'number') return;
+  const mismatch = manifest.frames.find((frame) => frame.scale !== scale);
+  if (mismatch) {
+    throw new Error(
+      `Frame "${mismatch.name}" was planned at scale ${mismatch.scale} but exportArchive was called with ` +
+        `${scale}. Plan the manifest and the archive from one resolveExportPlan call.`,
+    );
+  }
+}
+
+/**
  * Pair sprites with their frames.
  *
  * Position is the ONLY pairing key: `buildManifest` emits one frame per input
  * sprite in order, so `frames[i]` describes `sprites[i]`. Names cannot be used,
  * even as a fallback — `SpriteData.name` is not unique (two animation frames
- * called `idle` are ordinary) while `ManifestFrame.name` is de-duplicated to
+ * called `idle` are ordinary) while `AtlasFrame.name` is de-duplicated to
  * `idle`, `idle_2`. Looking a sprite up by name would hand the second `idle`
  * the first one's frame, writing `sprites/idle.png` twice and never writing
  * `sprites/idle_2.png` at all: the manifest would reference a file the archive
  * does not contain, and because the two frames are usually the same size the
- * size guard below would not notice.
+ * size guard would not notice.
  *
  * The name check that remains is an assertion, not a recovery: it catches a
  * caller who filtered or re-ordered one list and not the other, and refuses to
  * write rather than guessing.
  */
-function matchFrames(sprites: SpriteData[], frames: ManifestFrame[]): ManifestFrame[] {
+function matchFrames(sprites: SpriteData[], frames: AtlasFrame[]): AtlasFrame[] {
   if (frames.length !== sprites.length) {
     throw new Error(
       `Manifest describes ${frames.length} frame(s) but ${sprites.length} sprite(s) were passed to exportArchive. ` +
@@ -191,7 +269,7 @@ function matchFrames(sprites: SpriteData[], frames: ManifestFrame[]): ManifestFr
  * with the `_2`, `_3` … suffix `buildManifest` appends to make names unique.
  * `baseFrameName` is shared with the builder so the two cannot drift.
  */
-function isFrameForSprite(frame: ManifestFrame, sprite: SpriteData): boolean {
+function isFrameForSprite(frame: AtlasFrame, sprite: SpriteData): boolean {
   const base = baseFrameName(sprite.name);
   if (frame.name === base) return true;
   return frame.name.startsWith(base) && /^_\d+$/.test(frame.name.slice(base.length));
@@ -284,4 +362,12 @@ export function canvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
       else reject(new Error('Canvas toBlob failed; the sprite could not be encoded as PNG.'));
     }, 'image/png');
   });
+}
+
+function sameRect(a: { x: number; y: number; width: number; height: number }, b: typeof a): boolean {
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function rectText(rect: { x: number; y: number; width: number; height: number }): string {
+  return `${rect.width}x${rect.height}@${rect.x},${rect.y}`;
 }
