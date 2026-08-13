@@ -63,19 +63,20 @@ export function cropPixels(
   const left = Math.round(x);
   const top = Math.round(y);
 
+  // Copy row-wise over the overlapping span only. A per-pixel loop costs ~150 ms
+  // when the region is the size of the sheet, which is exactly what a
+  // single-sprite import produces; this is one memcpy per row instead.
+  const copyLeft = Math.max(0, left);
+  const copyRight = Math.min(source.width, left + out.width);
+  if (copyRight <= copyLeft) return out;
+  const rowBytes = (copyRight - copyLeft) * 4;
+
   for (let dy = 0; dy < out.height; dy++) {
     const sy = top + dy;
     if (sy < 0 || sy >= source.height) continue;
-    for (let dx = 0; dx < out.width; dx++) {
-      const sx = left + dx;
-      if (sx < 0 || sx >= source.width) continue;
-      const si = (sy * source.width + sx) * 4;
-      const di = (dy * out.width + dx) * 4;
-      out.data[di] = source.data[si] ?? 0;
-      out.data[di + 1] = source.data[si + 1] ?? 0;
-      out.data[di + 2] = source.data[si + 2] ?? 0;
-      out.data[di + 3] = source.data[si + 3] ?? 0;
-    }
+    const sourceStart = (sy * source.width + copyLeft) * 4;
+    const destStart = (dy * out.width + (copyLeft - left)) * 4;
+    out.data.set(source.data.subarray(sourceStart, sourceStart + rowBytes), destStart);
   }
 
   return out;
@@ -249,33 +250,6 @@ export async function runInBands(
   if (total <= 0) context?.onProgress?.(1);
 }
 
-/** Bytes per page — the granularity the OS faults memory in at. */
-const PAGE_BYTES = 4096;
-
-/**
- * Touches every page of a freshly allocated buffer, in bands.
- *
- * Allocating a 67 MB typed array is itself cheap (~0.5 ms): the engine hands
- * back lazily zeroed pages. The cost is the page fault on the *first write to
- * each page*, which otherwise all lands in whichever work slice happens to
- * reach the buffer first — around 6 ms of fault handling glued onto one task.
- * Writing a zero to each page here is a no-op on the contents and lets that
- * cost be spread across bands like any other pass.
- */
-export async function warmBuffer(view: ArrayBufferView, context?: PassContext): Promise<void> {
-  const buffer = view.buffer;
-  if (!(buffer instanceof ArrayBuffer)) return;
-  const bytes = new Uint8Array(buffer, view.byteOffset, view.byteLength);
-  const pages = Math.ceil(bytes.length / PAGE_BYTES);
-  // Progress is deliberately not forwarded: warming is a fraction of a pass and
-  // has no meaningful ratio of its own. Cancellation and yielding still apply.
-  const warmContext: PassContext = { sliceMs: context?.sliceMs ?? DEFAULT_SLICE_MS };
-  if (context?.signal) warmContext.signal = context.signal;
-  await runInBands(pages, 512, warmContext, (from, to) => {
-    for (let page = from; page < to; page++) bytes[page * PAGE_BYTES] = 0;
-  });
-}
-
 /**
  * Narrows a context onto the `[start, end)` slice of its parent ratio, so a
  * pass built from several sub-passes still reports one monotonic 0–1 ramp.
@@ -343,16 +317,32 @@ export async function pixelsFromBitmap(
   return out;
 }
 
-/** Turns a buffer into a transferable `ImageBitmap`. */
-export function bitmapFromPixels(pixels: PixelBuffer): ImageBitmap {
+/**
+ * Turns a buffer into a transferable `ImageBitmap`.
+ *
+ * Banded for the same reason as `pixelsFromBitmap`: one `putImageData` of a
+ * full 4096² preview is a single unbreakable ~40 ms task, which is most of the
+ * per-task budget spent in a place no headless test can see. Writing it a strip
+ * of rows at a time costs nothing extra and stays inside the budget.
+ */
+export async function bitmapFromPixels(
+  pixels: PixelBuffer,
+  context?: PassContext,
+): Promise<ImageBitmap> {
   const width = Math.max(1, pixels.width);
   const height = Math.max(1, pixels.height);
   const canvas = new OffscreenCanvas(width, height);
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('OffscreenCanvas 2D context unavailable.');
+
   if (pixels.width > 0 && pixels.height > 0) {
-    ctx.putImageData(new ImageData(toImageDataArray(pixels.data), pixels.width, pixels.height), 0, 0);
+    const rowBytes = pixels.width * 4;
+    await runInBands(pixels.height, bandRows(pixels.width, context), context, (fromRow, toRow) => {
+      const band = pixels.data.subarray(fromRow * rowBytes, toRow * rowBytes);
+      ctx.putImageData(new ImageData(toImageDataArray(band), pixels.width, toRow - fromRow), 0, fromRow);
+    });
   }
+
   return canvas.transferToImageBitmap();
 }
 

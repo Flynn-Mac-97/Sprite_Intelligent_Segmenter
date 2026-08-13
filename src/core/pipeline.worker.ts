@@ -24,13 +24,15 @@ import {
   type PassContext,
   type PixelBuffer,
   type RgbColor,
+  DEFAULT_SLICE_MS,
   bitmapFromPixels,
   cropPixels,
   isCancelled,
   nowMs,
   pixelsFromBitmap,
-  runInBands,
   squareCropPixels,
+  throwIfCancelled,
+  yieldToHost,
 } from './imageOps';
 import { removeBackground, sampleBackgroundColor } from './processors/bgRemover';
 import { sliceSprites } from './processors/slicer';
@@ -173,18 +175,33 @@ async function analyze(request: AnalyzeRequest, job: Job): Promise<void> {
   );
 
   // ── 4. Per-region crops ─────────────────────────────────────────────
+  // One region per turn, with the rasterisation itself banded: a sheet holding
+  // a single sprite makes one crop as large as the whole image, so "per region"
+  // is not on its own a small enough unit of work.
   const crops: ImageBitmap[] = [];
   let preview: ImageBitmap | null = null;
+  // The rasteriser gets the cancel flag but not the progress callback — the
+  // loop below owns the stage ratio, so an inner pass cannot jump it to 1.
+  const rasterContext: PassContext = { signal };
+  const cropProgress = contextFor('cropping').onProgress;
   try {
-    await runInBands(regions.length, 1, contextFor('cropping'), (from, to) => {
-      for (let i = from; i < to; i++) {
-        const region = regions[i];
-        if (!region) continue;
-        crops.push(bitmapFromPixels(cropRegion(raw, cleaned, region, background, options)));
+    let sliceStart = nowMs();
+    // The preview is the largest single raster, so it gets the last share.
+    const steps = regions.length + 1;
+    for (let index = 0; index < regions.length; index++) {
+      throwIfCancelled(rasterContext);
+      const region = regions[index];
+      if (!region) continue;
+      const pixels = cropRegion(raw, cleaned, region, background, options);
+      crops.push(await bitmapFromPixels(pixels, rasterContext));
+      cropProgress?.((index + 1) / steps);
+      if (nowMs() - sliceStart >= DEFAULT_SLICE_MS) {
+        await yieldToHost();
+        sliceStart = nowMs();
       }
-    });
+    }
 
-    preview = bitmapFromPixels(cleaned);
+    preview = await bitmapFromPixels(cleaned, rasterContext);
     report('cropping', 1);
 
     const result: AnalyzeResult = {
