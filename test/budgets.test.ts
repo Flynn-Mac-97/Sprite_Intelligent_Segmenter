@@ -40,7 +40,13 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { DEFAULT_OPTIONS } from '../src/core/contracts';
-import { DEFAULT_SLICE_MS, isCancelled, nowMs, type PixelBuffer } from '../src/core/imageOps';
+import {
+  DEFAULT_SLICE_MS,
+  isCancelled,
+  nowMs,
+  yieldToHost,
+  type PixelBuffer,
+} from '../src/core/imageOps';
 import { removeBackground } from '../src/core/processors/bgRemover';
 import { sliceSprites } from '../src/core/processors/slicer';
 import { REFERENCE_REGIONS, REFERENCE_SIDE, referenceSheet } from './support/referenceSheet';
@@ -66,8 +72,21 @@ const SLICE_OPTIONS = {
   padding: DEFAULT_OPTIONS.padding,
 };
 
+interface HeartbeatReport {
+  worstMs: number;
+  where: string;
+  /** Beats observed. Zero means the instrument never ran and is worthless. */
+  fires: number;
+  /**
+   * Share of the run that lies before the last beat. A blocking task after the
+   * pass's final yield is time no beat witnessed; if that share is large the
+   * interior distribution below cannot be trusted, whatever `worstMs` says.
+   */
+  witnessed: number;
+}
+
 interface Heartbeat {
-  stop(): { worstMs: number; where: string };
+  stop(): Promise<HeartbeatReport>;
 }
 
 /**
@@ -78,13 +97,24 @@ interface Heartbeat {
  *
  * `where()` is sampled when a new worst gap is seen, so a breach names the
  * point in the run that blocked rather than just the number.
+ *
+ * The instrument is blind in exactly one place, and `stop()` closes it: the
+ * work a run does *after* its final yield gets no beat, because `clearInterval`
+ * would otherwise run in the microtask that follows the last `await`. So the
+ * tail is measured directly — not inferred from a beat that may never come —
+ * and folded into the worst gap; the two event-loop turns after that give a
+ * beat which still can fire the chance to, before the timer is torn down.
+ * Without this a run whose last task is its longest reports the second longest.
  */
 function startHeartbeat(where: () => string): Heartbeat {
-  let last = nowMs();
+  const startedAt = nowMs();
+  let last = startedAt;
   let worst = 0;
-  let worstWhere = 'before the first pass reported progress';
+  let worstWhere = 'no beat was ever slower than the run tail';
+  let fires = 0;
   const timer = setInterval(() => {
     const now = nowMs();
+    fires++;
     const gap = now - last;
     if (gap > worst) {
       worst = gap;
@@ -92,10 +122,26 @@ function startHeartbeat(where: () => string): Heartbeat {
     }
     last = now;
   }, 1);
+
   return {
-    stop() {
+    async stop() {
+      const endedAt = nowMs();
+      const tailMs = endedAt - last;
+      const lastBeatAt = last;
+      if (tailMs > worst) {
+        worst = tailMs;
+        worstWhere = `${where()} — after the final yield, seen only by stop()`;
+      }
+      await yieldToHost();
+      await yieldToHost();
       clearInterval(timer);
-      return { worstMs: worst, where: worstWhere };
+      const elapsed = Math.max(1e-6, endedAt - startedAt);
+      return {
+        worstMs: worst,
+        where: worstWhere,
+        fires,
+        witnessed: fires === 0 ? 0 : (lastBeatAt - startedAt) / elapsed,
+      };
     },
   };
 }
@@ -150,7 +196,7 @@ describe(`performance budgets on the ${REFERENCE_SIDE}² reference sheet`, () =>
       const regions = await sliceSprites(cleaned, SLICE_OPTIONS, { onProgress });
 
       const finished = nowMs();
-      const longestTask = heartbeat.stop();
+      const longestTask = await heartbeat.stop();
       const totalMs = finished - started;
       const widestProgressGapMs = widestGap(started, marks, finished);
 
@@ -159,10 +205,23 @@ describe(`performance budgets on the ${REFERENCE_SIDE}² reference sheet`, () =>
       expect(regions).toHaveLength(REFERENCE_REGIONS);
       expect(marks.length).toBeGreaterThan(100);
 
+      // The instrument, before the numbers it produced are believed. A 1 ms
+      // interval cannot fire faster than the pass yields (every DEFAULT_SLICE_MS
+      // of work), so a low beat count is expected; time the instrument never
+      // saw is not.
+      expect(longestTask.fires, 'the heartbeat never fired — nothing below is measured').toBeGreaterThan(0);
+      expect(
+        longestTask.witnessed,
+        `the heartbeat witnessed only ${(longestTask.witnessed * 100).toFixed(1)}% of the run, so the task distribution is unproven`,
+      ).toBeGreaterThanOrEqual(0.9);
+
       report('total run', totalMs, BUDGET.totalMs);
       report('longest task', longestTask.worstMs, BUDGET.taskMs);
       report('widest progress gap', widestProgressGapMs, BUDGET.progressMs);
-      console.log(`  longest task landed in ${longestTask.where}`);
+      console.log(
+        `  longest task landed in ${longestTask.where}\n` +
+          `  instrument: ${longestTask.fires} beats, ${(longestTask.witnessed * 100).toFixed(1)}% of wall clock witnessed`,
+      );
 
       expect(totalMs, `total run on the ${REFERENCE_SIDE}² sheet`).toBeLessThanOrEqual(
         BUDGET.totalMs,
