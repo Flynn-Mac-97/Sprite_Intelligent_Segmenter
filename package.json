@@ -7,7 +7,10 @@
     "dev:vite": "vite",
     "dev:local": "node --use-env-proxy server/dev-server.mjs",
     "dev:api": "node --use-env-proxy server/openrouter-server.mjs",
+    "dev:service": "node --use-env-proxy server/generation-server.mjs",
     "preview:local": "node --use-env-proxy server/preview-server.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "test:bg": "node server/bg-remover-test.mjs",
     "test:scale": "node server/scaler-test.mjs",
     "build": "tsc && vite build",
@@ -15,10 +18,25 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "jszip": "^3.10.1"
+    "@tanstack/react-virtual": "^3.14.9",
+    "ajv": "^8.20.0",
+    "immer": "^10.2.0",
+    "jszip": "^3.10.1",
+    "react": "^19.2.8",
+    "react-aria-components": "^1.20.0",
+    "react-dom": "^19.2.8"
   },
   "devDependencies": {
+    "@testing-library/dom": "^10.4.1",
+    "@testing-library/react": "^16.3.2",
+    "@testing-library/user-event": "^14.6.4",
+    "@types/node": "^26.2.0",
+    "@types/react": "^19.2.18",
+    "@types/react-dom": "^19.2.4",
+    "@vitejs/plugin-react": "^4.7.0",
+    "jsdom": "^26.1.0",
     "typescript": "^5.4.0",
-    "vite": "^5.2.0"
+    "vite": "^6.4.3",
+    "vitest": "^2.1.9"
   }
 }
