@@ -16,14 +16,16 @@
  *
  * Two describes, deliberately:
  *
- *   1. detection — what the pipeline finds at default options, against a count
- *      derived from the generator's layout (`test/support/corpusLayout.ts`).
+ *   1. detection — what the pipeline finds at default options, against counts
+ *      derived from the generator's layout (`test/support/corpusLayout.ts`),
+ *      plus the merge contract: the regions returned must be the connected
+ *      components grouped by the published `mergeGap` rule, and nothing else.
  *      A failure here is a mis-detection, and it is meant to be visible rather
  *      than absorbed into the expectation.
  *   2. round trip — the same sheets after the correction a user must make,
  *      through to adapter exit 0. The correction each sheet needs is named in
  *      its test title; that list is the answer to "is every sheet correctable
- *      in-app?".
+ *      in-app?". One sheet needs one, and it is a boundary case by design.
  */
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -37,15 +39,9 @@ import { sha256Hex } from '../src/core/hash';
 import { cropPixels, type PixelBuffer } from '../src/core/imageOps';
 import { buildManifest } from '../src/core/manifest/build';
 import { validateManifest } from '../src/core/manifest/schema';
-import { removeBackground } from '../src/core/processors/bgRemover';
+import { removeBackground, sampleBackgroundColor } from '../src/core/processors/bgRemover';
 import { sliceSprites } from '../src/core/processors/slicer';
-import {
-  buildAddRegionCommand,
-  buildSplitCommand,
-  createSprite,
-  deleteSprite,
-  type CropFulfiller,
-} from '../src/state/commands';
+import { buildSplitCommand, createSprite, type CropFulfiller } from '../src/state/commands';
 import { createInitialState, createStore, type Store } from '../src/state/store';
 import { installCanvasShim, shimBitmap } from './support/canvasShim';
 import { CORPUS, clusterIndices } from './support/corpusLayout';
@@ -81,6 +77,13 @@ interface Detection {
   /** Post-background-removal pixels — what every crop is taken from. */
   cleaned: PixelBuffer;
   regions: SpriteRegion[];
+  /**
+   * The same sheet sliced with merging switched off: one box per connected
+   * component, unpadded. Connected-component labelling has no tuning and no
+   * judgement in it — it is a fact about the pixels — which is what makes it a
+   * fair input for deriving what the merge stage should then produce.
+   */
+  components: SpriteRegion[];
   hash: string;
 }
 
@@ -95,7 +98,12 @@ function detect(file: string): Promise<Detection> {
     const sheet = decodePng(bytes);
     const cleaned = await removeBackground(sheet, REMOVAL_OPTIONS);
     const regions = await sliceSprites(cleaned, SLICE_OPTIONS);
-    return { sheet, cleaned, regions, hash: await sha256Hex(bytes) };
+    const components = await sliceSprites(cleaned, {
+      ...SLICE_OPTIONS,
+      mergeGap: 0,
+      padding: 0,
+    });
+    return { sheet, cleaned, regions, components, hash: await sha256Hex(bytes) };
   })();
 
   detections.set(file, run);
@@ -141,46 +149,12 @@ const SPLIT_THE_FUSED_PAIR: Correction = {
 };
 
 /**
- * `edge-touching.png` — detection returns one region covering the whole sheet,
- * because two of the four corner patches the background sampler reads are
- * *inside* sprites (see the detection test). Nothing can be split or merged
- * back into three sprites, so the user deletes the bogus region and draws the
- * three sprites by hand (`Delete`, then `A`/drag ×3).
- *
- * Geometry only: the crops still carry the background, because no exposed
- * control can remove it on this sheet. See the detection test for why.
+ * One entry today. `edge-touching.png` used to need a full delete-and-redraw
+ * because the background sampler failed on it; that is fixed, and the sheet now
+ * detects cleanly — see the sampler test below, which guards the fix.
  */
-const REDRAW_BY_HAND: Correction = {
-  label: 'delete the whole-sheet region and draw 3 by hand (A ×3), background still in the crops',
-  apply(store, cleaned) {
-    for (const sprite of store.getState().sprites) store.dispatch(deleteSprite(sprite.id));
-    const drawn: Rect[] = [
-      { x: 0, y: 0, width: 40, height: 40 },
-      { x: 60, y: 40, width: 41, height: 41 },
-      { x: 120, y: 80, width: 40, height: 40 },
-    ];
-    for (const rect of drawn) {
-      const command = buildAddRegionCommand(store.getState(), rect, fulfiller(cleaned));
-      if (!command) throw new Error('add region produced no command');
-      store.dispatch(command);
-    }
-  },
-};
-
 const CORRECTIONS: Readonly<Record<string, Correction>> = {
   'close-neighbours.png': SPLIT_THE_FUSED_PAIR,
-  'edge-touching.png': REDRAW_BY_HAND,
-};
-
-/**
- * Sheets detection gets wrong that no in-app edit puts right. They still round
- * trip below — the archive is valid — but the frames in it are the wrong
- * frames, which is TARGET.md outcome 1's fail line, not its pass line.
- */
-const NOT_CORRECTABLE: Readonly<Record<string, string>> = {
-  'large-1024.png':
-    'NOT correctable in-app: over-merged into one 266×356 region holding 6 unrelated ' +
-    'clusters, and the only split the UI offers cuts at the midpoint',
 };
 
 // ── Export helpers ────────────────────────────────────────────────────────
@@ -233,6 +207,10 @@ function outsideSheet(region: SpriteRegion, sheet: PixelBuffer): boolean {
   );
 }
 
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
 function rectText(rect: Rect): string {
   return `${rect.width}x${rect.height}@${rect.x},${rect.y}`;
 }
@@ -251,7 +229,7 @@ function contains(region: Rect, shape: Rect): boolean {
 describe('corpus — detection at default options', () => {
   for (const sheet of CORPUS) {
     it(
-      `${sheet.file}: ${sheet.sprites} sprites — ${sheet.derivation}`,
+      `${sheet.file}: ${plural(sheet.sprites, 'sprite')} — ${sheet.derivation}`,
       async () => {
         const detection = await detect(sheet.file);
 
@@ -264,10 +242,18 @@ describe('corpus — detection at default options', () => {
           ).toBe(false);
         }
 
-        // A region may only hold shapes that are near each other. Computed
-        // first so the count assertion below can name the mechanism when
-        // merging has reached through empty space rather than across a gap.
-        const shapes = sheet.shapes;
+        // A region may only hold shapes that are near each other — checked
+        // against the *generator's* geometry rather than the labeller's, and so
+        // only meaningful while every shape is its own component. Where seeded
+        // shapes overlap into one blob (`large-1024.png`: 64 shapes, 51
+        // components) proximity has to be read off the components instead,
+        // because the bounding box of a concave union legitimately covers
+        // ground none of its shapes occupy. That case is the merge-contract
+        // test below.
+        const shapes =
+          sheet.shapes && sheet.shapes.length === detection.components.length
+            ? sheet.shapes
+            : undefined;
         const clusters = shapes ? clusterIndices(shapes, SLICE_OPTIONS.mergeGap) : [];
         const fused = (shapes ?? [])
           .map((shape, index) => ({ shape, cluster: clusters[index] ?? index }))
@@ -326,43 +312,107 @@ describe('corpus — detection at default options', () => {
   );
 
   /**
-   * Root cause for `edge-touching.png`, pinned so the correction below can be
-   * deleted the day it is fixed.
+   * The sampler must return a colour that is actually *on* the sheet.
    *
-   * `sampleBackgroundColor` takes the median of the four corner patches *per
-   * channel*. On this sheet two opposite corners are covered by sprites, so
-   * each channel's median can come from a different corner and the result is a
-   * colour that exists nowhere on the sheet: rgb(126,92,76), against a real
-   * background of rgb(26,28,34). Every flood-fill seed then fails its own
-   * tolerance test and nothing is erased at all.
-   *
-   * It is not correctable from the UI either: reaching the true background from
-   * that sampled colour needs a tolerance of 126, and the slider stops at 120 —
-   * and at 120 the top-left sprite (a distance of 88) would be erased first.
+   * REGRESSION NOTE — do not go back to a per-channel median. The previous
+   * sampler medianed the four corner patches one channel at a time, which is
+   * only a colour when the samples are unimodal. `edge-touching.png` parks a
+   * sprite on two opposite corners, so each channel's median came from a
+   * different corner and the result was rgb(126,92,76): a colour on no pixel of
+   * a sheet whose background is rgb(26,28,34). Every flood-fill seed then
+   * failed its own tolerance test, nothing was erased, and detection returned
+   * one region covering all 160×120 px. It was not correctable from the UI
+   * either — reaching the true background from rgb(126,92,76) needs a tolerance
+   * of 126, the slider stops at 120, and at 120 the top-left sprite (a distance
+   * of 88) would have been erased first.
    */
-  it('edge-touching.png: the corner sampler returns a colour that is on no pixel of the sheet', async () => {
-    const { sheet, cleaned } = await detect('edge-touching.png');
+  it('edge-touching.png: the sampled background is a colour that is really on the sheet', async () => {
+    const { sheet, cleaned, regions } = await detect('edge-touching.png');
+    const sampled = sampleBackgroundColor(sheet);
 
-    // A pixel that is unambiguously background — above the disc, right of the
-    // top-left block — comes through the whole pass untouched.
-    const at = (x: number, y: number): number[] => {
-      const index = (y * cleaned.width + x) * 4;
-      return [
-        cleaned.data[index] ?? -1,
-        cleaned.data[index + 1] ?? -1,
-        cleaned.data[index + 2] ?? -1,
-        cleaned.data[index + 3] ?? -1,
-      ];
+    // 1. It is the background the generator painted.
+    expect(sampled).toEqual({ r: 26, g: 28, b: 34 });
+
+    // 2. And it is a real pixel, not an average of two surfaces: the border is
+    //    where the sampler looks, so the colour must occur on that border.
+    const onBorder = (colour: { r: number; g: number; b: number }): boolean => {
+      const read = (x: number, y: number): boolean => {
+        const index = (y * sheet.width + x) * 4;
+        return (
+          sheet.data[index] === colour.r &&
+          sheet.data[index + 1] === colour.g &&
+          sheet.data[index + 2] === colour.b
+        );
+      };
+      for (let x = 0; x < sheet.width; x++) if (read(x, 0) || read(x, sheet.height - 1)) return true;
+      for (let y = 0; y < sheet.height; y++) if (read(0, y) || read(sheet.width - 1, y)) return true;
+      return false;
     };
-    expect(at(80, 20)).toEqual([26, 28, 34, 255]);
+    expect(onBorder(sampled)).toBe(true);
 
-    // Nothing was removed: every pixel of a 160×120 sheet is still opaque.
+    // 3. So the background comes off — and the three sprites survive it.
+    const backgroundAlpha = cleaned.data[(20 * cleaned.width + 80) * 4 + 3] ?? -1;
+    expect(backgroundAlpha).toBe(0);
+    expect(regions).toHaveLength(3);
+    expect(regions.map(rectText)).not.toContain(`${sheet.width}x${sheet.height}@0,0`);
+
     let opaque = 0;
     for (let index = 3; index < cleaned.data.length; index += 4) {
       if ((cleaned.data[index] ?? 0) > 10) opaque++;
     }
-    expect(opaque).toBe(sheet.width * sheet.height);
+    // Three 40×40-ish sprites, not a whole opaque sheet.
+    expect(opaque).toBeGreaterThan(0);
+    expect(opaque).toBeLessThan(sheet.width * sheet.height / 2);
   }, 120_000);
+
+  /**
+   * The merge stage, specified independently of its implementation.
+   *
+   * `mergeGap` is documented in `contracts.ts` as an inclusive gap between two
+   * *original* boxes, transitively closed — never against a grown union. That
+   * is exactly what `clusterIndices` computes, so clustering the components the
+   * labeller found says how many regions detection must return, without reading
+   * anything off the merge code. This is where `large-1024.png`'s 45 comes from:
+   * 51 components, 45 clusters.
+   *
+   * It replaces an earlier defect: the legacy sweep tested each candidate
+   * against the accumulating union rectangle, and on `large-1024.png` grew one
+   * 266×356 region holding six clusters up to 300 px apart.
+   */
+  for (const sheet of CORPUS) {
+    it(
+      `${sheet.file}: merging groups components by the published rule and nothing else`,
+      async () => {
+        const { components, regions } = await detect(sheet.file);
+        const clusters = clusterIndices(components, SLICE_OPTIONS.mergeGap);
+        const expected = new Set(clusters).size;
+
+        expect(
+          regions.length,
+          `${sheet.file}: ${components.length} components cluster into ${expected} at a ` +
+            `${SLICE_OPTIONS.mergeGap} px gap, but detection returned ${regions.length} regions`,
+        ).toBe(expected);
+
+        // Cross-check against the table, so a change in either is visible.
+        expect(expected).toBe(sheet.sprites);
+
+        // Every component must sit inside the region for its own cluster, and
+        // no region may hold components from two clusters.
+        for (const region of regions) {
+          const held = components
+            .map((component, index) => ({ component, cluster: clusters[index] ?? index }))
+            .filter((entry) => contains(region, entry.component));
+          expect(held.length, `region ${rectText(region)} holds no component`).toBeGreaterThan(0);
+          expect(
+            new Set(held.map((entry) => entry.cluster)).size,
+            `region ${rectText(region)} fuses components from more than one cluster: ` +
+              held.map((entry) => rectText(entry.component)).join(' '),
+          ).toBe(1);
+        }
+      },
+      120_000,
+    );
+  }
 });
 
 // ── Round trip ────────────────────────────────────────────────────────────
@@ -375,12 +425,10 @@ describe('corpus — round trip to an adapter-loaded archive', () => {
 
   for (const sheet of CORPUS) {
     const correction = CORRECTIONS[sheet.file];
-    const uncorrectable = NOT_CORRECTABLE[sheet.file];
+    const corrected = sheet.authored ?? sheet.sprites;
     const title = correction
-      ? `${sheet.file} — after ${correction.label} — ${sheet.sprites} frames the adapter accepts`
-      : uncorrectable
-        ? `${sheet.file} — ${uncorrectable} — the archive still validates`
-        : `${sheet.file} — as detected — exports an archive the adapter accepts`;
+      ? `${sheet.file} — after ${correction.label} — ${plural(corrected, 'frame')} the adapter accepts`
+      : `${sheet.file} — as detected — ${plural(sheet.sprites, 'frame')} the adapter accepts`;
 
     it(
       title,
@@ -411,7 +459,7 @@ describe('corpus — round trip to an adapter-loaded archive', () => {
         expect(
           sprites.length,
           `${sheet.file}: after ${correction ? correction.label : 'no correction'}`,
-        ).toBe(correction ? sheet.sprites : detection.regions.length);
+        ).toBe(correction ? corrected : detection.regions.length);
 
         const manifest = await buildManifest({
           sprites: sprites.map((sprite) => ({ sprite, scale: EXPORT_SCALE })),

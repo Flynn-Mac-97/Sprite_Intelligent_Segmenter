@@ -14,8 +14,14 @@ import type { Rect } from '../../src/core/contracts';
 
 export interface CorpusSheet {
   file: string;
-  /** Sprites a human looking at the sheet would count. */
+  /** Regions detection must return at the app's default options. */
   sprites: number;
+  /**
+   * Distinct sprites the sheet actually draws, when the defaults cannot
+   * separate them and an in-app correction has to. Absent when it equals
+   * `sprites`.
+   */
+  authored?: number;
   /** Where that number comes from, in the generator's own terms. */
   derivation: string;
   /** Shape bounding boxes, where the layout is worth checking individually. */
@@ -103,12 +109,23 @@ export function clusterIndices(shapes: readonly Rect[], gap: number): number[] {
   return shapes.map((_, index) => find(index));
 }
 
-/** How many sprites those clusters amount to. */
-function groupCount(shapes: readonly Rect[], gap: number): number {
-  return new Set(clusterIndices(shapes, gap)).size;
-}
-
 const LARGE_SHAPES = largeSheetShapes();
+
+/**
+ * Clustering the *seeded shapes* gives 46; clustering the *components* the
+ * labeller finds gives 45, which is what detection must return.
+ *
+ * The difference is one pair, and it is not a defect. Five of the seeded shapes
+ * overlap into a single L-shaped component whose bounding box is 88×139@509,723;
+ * a sixth shape, 43×43@590,685, sits in the L's concave corner. The two
+ * component boxes genuinely intersect — 7 px across x, 5 px across y — so any
+ * bounding-box merge must fuse them, `mergeGap` or no `mergeGap`. At shape level
+ * that 43×43 is ≥ 10 px from each of the five individually, which is why the
+ * shape-level count is one higher. Keeping them apart would need silhouette
+ * proximity rather than box proximity, and would then emit two source frames
+ * that overlap on the sheet.
+ */
+const LARGE_SHAPE_CLUSTERS = new Set(clusterIndices(LARGE_SHAPES, 4)).size;
 
 export const CORPUS: readonly CorpusSheet[] = [
   {
@@ -122,9 +139,13 @@ export const CORPUS: readonly CorpusSheet[] = [
     derivation: '2 discs and 4 rectangles, none within the 4 px merge gap',
   },
   {
+    // This sheet exists to sit exactly on the merge boundary, and the boundary
+    // is inclusive (`contracts.ts`): a 4 px gap merges at `mergeGap` 4.
     file: 'close-neighbours.png',
-    sprites: 3,
-    derivation: 'two 40×48 blocks 4 px apart, plus one 24×36 block',
+    sprites: 2,
+    authored: 3,
+    derivation:
+      'two 40×48 blocks exactly 4 px apart — fused at the inclusive default gap — plus one 24×36 block',
   },
   {
     file: 'enclosed-background.png',
@@ -168,8 +189,12 @@ export const CORPUS: readonly CorpusSheet[] = [
   },
   {
     file: 'large-1024.png',
-    sprites: groupCount(LARGE_SHAPES, 4),
-    derivation: `64 seeded shapes falling into ${groupCount(LARGE_SHAPES, 4)} groups at the 4 px merge gap`,
+    // Derived at run time by the merge-contract test, which clusters the
+    // components the labeller finds; this literal is the cross-check.
+    sprites: 45,
+    derivation:
+      `64 seeded shapes overlapping into 51 components, which cluster into 45 at the 4 px gap ` +
+      `(clustering the shapes themselves gives ${LARGE_SHAPE_CLUSTERS} — see LARGE_SHAPE_CLUSTERS for the one pair that differs and why)`,
     shapes: LARGE_SHAPES,
   },
 ];
