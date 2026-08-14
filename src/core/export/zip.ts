@@ -36,6 +36,7 @@ import {
 import {
   DEFAULT_ALPHA_THRESHOLD,
   activeAlternative,
+  assertAtlasFits,
   baseFrameName,
   frameGeometry,
   measureTrim,
@@ -177,6 +178,13 @@ export async function exportArchive(input: ExportArchiveInput): Promise<Blob> {
   // code path that forgot to check.
   assertValidManifest(manifest);
   assertScalePolicy(manifest, input.scale);
+  // The schema bounds the atlas's shape, not its size. `createCanvas` below
+  // allocates whatever the manifest asks for — `width × height × 4` bytes, plus
+  // as much again to PNG-encode it — so a manifest declaring a 32768² atlas
+  // would try for 4 GiB and take the tab down with it. `buildManifest` cannot
+  // plan one that large; a hand-edited or third-party manifest can, and this is
+  // the only thing standing between it and the allocator.
+  assertAtlasFits(manifest.atlas, `The atlas "${manifest.atlas.file}" declared in manifest.json`);
 
   // One unit per sprite, plus one for packaging: atlas encode and DEFLATE.
   const total = sprites.length + 1;

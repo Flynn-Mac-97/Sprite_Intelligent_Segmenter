@@ -13,18 +13,29 @@
  *   1. the archive opens and contains `manifest.json`;
  *   2. `manifest.json` is JSON and validates against
  *      `schema/sprite-manifest.schema.json` (draft 2020-12);
- *   3. the atlas PNG exists and its real pixel size matches `atlas`;
+ *   3. the atlas PNG exists, decodes, and its real pixel size matches `atlas`;
  *   4. for every frame: `frame` lies inside the atlas, the standalone PNG at
- *      `frames[].file` exists and matches `frame`'s dimensions,
- *      `spriteSourceSize` lies inside `sourceSize`, `frame`'s dimensions agree
- *      with `spriteSourceSize` (swapped when `rotated`), `trimmed` agrees with
- *      the offsets, and `pivot` is within 0..1;
+ *      `frames[].file` exists and matches `frame`'s dimensions, THE ATLAS
+ *      SUB-RECTANGLE AT `frame` HOLDS THAT PNG'S PIXELS, `spriteSourceSize`
+ *      lies inside `sourceSize`, `frame`'s dimensions agree with
+ *      `spriteSourceSize` (swapped when `rotated`), `trimmed` agrees with the
+ *      offsets, and `pivot` is within 0..1;
  *   5. no two frames overlap in the atlas;
  *   6. names and files are unique, and nothing in the archive is orphaned.
  *
- * Deliberately standalone: it reads the schema from disk and re-implements the
- * error formatting rather than importing the app's TypeScript, so it keeps
- * working as an acceptance check even if the app does not build.
+ * WHY THE PIXEL COMPARISON IS THE POINT. An engine loads `atlas.png` and draws
+ * each sprite from `frames[].frame`; the standalone PNGs are a convenience it
+ * never opens. Checking the standalone PNG's IHDR against the frame rectangle —
+ * all this did before — proves only that two numbers agree. A packer that
+ * blitted the wrong sprite into the right rectangle, or wrote the atlas one
+ * pixel off, passed that check and rendered garbage in-engine. So the atlas is
+ * decoded and every frame's rectangle is compared against its PNG pixel for
+ * pixel, and a disagreement is reported with the coordinate and both colours.
+ *
+ * Deliberately standalone: it reads the schema from disk, decodes PNGs with its
+ * own decoder and re-implements the error formatting rather than importing the
+ * app's TypeScript, so it keeps working as an acceptance check even if the app
+ * does not build.
  *
  * Exit codes: 0 all checks passed, 1 the archive failed a check, 2 the archive
  * could not be read at all.
@@ -33,6 +44,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve as resolvePath } from 'node:path';
+import { inflateSync } from 'node:zlib';
 import process from 'node:process';
 import JSZip from 'jszip';
 import Ajv2020 from 'ajv/dist/2020.js';
@@ -117,42 +129,59 @@ async function main() {
   report.note(`atlas:     ${manifest.atlas.file} ${manifest.atlas.width}x${manifest.atlas.height}`);
   report.note(`schema:    ${schema.$id}`);
 
-  await checkAtlas(zip, manifest, report);
-  await checkFrames(zip, manifest, report);
+  const atlas = await checkAtlas(zip, manifest, report);
+  await checkFrames(zip, manifest, report, atlas);
   checkOverlaps(manifest, report);
   checkArchiveHygiene(entries, manifest, report);
 
   return report.finish();
 }
 
-/** The atlas is the whole point of the archive: it must exist and be the size claimed. */
+/**
+ * The atlas is the whole point of the archive: it must exist, decode, and be
+ * the size claimed. Returns the decoded image so every frame can be compared
+ * against it, or `null` when there is nothing to compare against.
+ */
 async function checkAtlas(zip, manifest, report) {
   const entry = zip.file(manifest.atlas.file);
   if (!entry) {
     report.step('atlas present', null, `"${manifest.atlas.file}" is not in the archive`);
-    return;
+    return null;
   }
 
   const png = await entry.async('nodebuffer');
-  const size = readPngSize(png);
-  if (!size) {
-    report.step('atlas present', null, `"${manifest.atlas.file}" is not a PNG (${png.length} bytes)`);
-    return;
+  let image;
+  try {
+    image = decodePng(png);
+  } catch (error) {
+    report.step(
+      'atlas present',
+      null,
+      `"${manifest.atlas.file}" could not be decoded (${png.length} bytes): ` +
+        `${error instanceof Error ? error.message : String(error)}`,
+    );
+    return null;
   }
-  if (size.width !== manifest.atlas.width || size.height !== manifest.atlas.height) {
+
+  if (image.width !== manifest.atlas.width || image.height !== manifest.atlas.height) {
     report.step(
       'atlas present',
       null,
       `manifest says the atlas is ${manifest.atlas.width}x${manifest.atlas.height}, ` +
-        `"${manifest.atlas.file}" is ${size.width}x${size.height}`,
+        `"${manifest.atlas.file}" is ${image.width}x${image.height}`,
     );
-    return;
+    return null;
   }
-  report.step('atlas present', `${size.width}x${size.height}, ${(png.length / 1024).toFixed(1)} KiB`);
+  report.step('atlas present', `${image.width}x${image.height}, ${(png.length / 1024).toFixed(1)} KiB`);
+  return image;
 }
 
-async function checkFrames(zip, manifest, report) {
+async function checkFrames(zip, manifest, report, atlas) {
   report.section(`frames (${manifest.frames.length})`);
+
+  let comparedFrames = 0;
+  let comparedPixels = 0;
+  let uncompared = 0;
 
   for (let index = 0; index < manifest.frames.length; index++) {
     const frame = manifest.frames[index];
@@ -160,29 +189,127 @@ async function checkFrames(zip, manifest, report) {
     const problems = [];
 
     const entry = zip.file(frame.file);
-    let dimensions = null;
+    let sprite = null;
     if (!entry) {
       problems.push(`file "${frame.file}" is not in the archive`);
     } else {
       const png = await entry.async('nodebuffer');
-      dimensions = readPngSize(png);
-      if (!dimensions) {
-        problems.push(`file "${frame.file}" is not a PNG (bad signature or truncated IHDR, ${png.length} bytes)`);
-      } else if (dimensions.width !== frame.frame.width || dimensions.height !== frame.frame.height) {
+      try {
+        sprite = decodePng(png);
+      } catch (error) {
+        problems.push(
+          `file "${frame.file}" could not be decoded (${png.length} bytes): ` +
+            `${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (sprite && (sprite.width !== frame.frame.width || sprite.height !== frame.frame.height)) {
         problems.push(
           `size mismatch: the atlas rectangle is ${frame.frame.width}x${frame.frame.height}, ` +
-            `"${frame.file}" is ${dimensions.width}x${dimensions.height}`,
+            `"${frame.file}" is ${sprite.width}x${sprite.height}`,
         );
+        sprite = null;
       }
     }
 
-    for (const problem of atlasProblems(frame, manifest.atlas)) problems.push(problem);
+    const inAtlas = atlasProblems(frame, manifest.atlas);
+    for (const problem of inAtlas) problems.push(problem);
     for (const problem of trimProblems(frame)) problems.push(problem);
     for (const problem of pivotProblems(frame)) problems.push(problem);
 
-    const shown = dimensions ? `${dimensions.width}x${dimensions.height}` : '-';
+    // The check an engine would notice: the pixels it will actually draw.
+    // Skipped only when there is nothing coherent to compare — no atlas, no
+    // readable PNG, a rectangle that already fell outside the atlas, or a
+    // rotation this adapter does not reorient. Every one of those is reported
+    // in its own right, so no frame goes unverified in silence.
+    const comparable = Boolean(atlas) && Boolean(sprite) && inAtlas.length === 0;
+    if (comparable && !frame.rotated) {
+      const difference = comparePixels(atlas, sprite, frame.frame);
+      comparedFrames++;
+      comparedPixels += frame.frame.width * frame.frame.height;
+      if (difference) problems.push(differenceText(frame, manifest.atlas.file, difference));
+    } else if (atlas) {
+      uncompared++;
+    }
+
+    const shown = sprite ? `${sprite.width}x${sprite.height}` : '-';
     report.frame(label, rectText(frame.frame), shown, problems);
+    if (comparable && frame.rotated) {
+      report.warn(
+        `"${frame.name}" is marked rotated; this adapter compares unrotated frames only, ` +
+          'so its atlas pixels were NOT verified',
+      );
+    }
   }
+
+  if (!atlas) {
+    report.note(`atlas pixels NOT compared — ${manifest.atlas.file} could not be read`);
+    return;
+  }
+  report.note(
+    `${comparedFrames} of ${manifest.frames.length} frame(s) compared against ${manifest.atlas.file} ` +
+      `pixel for pixel (${comparedPixels} px)` +
+      (uncompared > 0 ? `; ${uncompared} not compared, see above` : ''),
+  );
+}
+
+/**
+ * Compare a frame's atlas rectangle against its standalone PNG.
+ *
+ * Returns `null` when they agree, otherwise the first disagreeing coordinate,
+ * both colours, and how many pixels differ in total — the first coordinate says
+ * *where* the packer went wrong (a corner means a wrong sprite, an edge column
+ * means an off-by-one blit) and the count says how badly.
+ */
+function comparePixels(atlas, sprite, rect) {
+  let differing = 0;
+  let first = null;
+
+  for (let y = 0; y < rect.height; y++) {
+    for (let x = 0; x < rect.width; x++) {
+      const inAtlas = ((rect.y + y) * atlas.width + rect.x + x) * 4;
+      const inSprite = (y * sprite.width + x) * 4;
+      if (samePixel(atlas.data, inAtlas, sprite.data, inSprite)) continue;
+      differing++;
+      if (!first) {
+        first = {
+          x,
+          y,
+          atlas: colourText(atlas.data, inAtlas),
+          sprite: colourText(sprite.data, inSprite),
+        };
+      }
+    }
+  }
+
+  return first ? { ...first, differing, total: rect.width * rect.height } : null;
+}
+
+/**
+ * Two pixels an engine would draw identically.
+ *
+ * Exact on every visible pixel. The one exception is a fully transparent one:
+ * alpha 0 hides whatever RGB sits underneath, no renderer can tell two of them
+ * apart, and a canvas that stores premultiplied colour routinely zeroes those
+ * channels on one copy of a sprite and not the other. Comparing them would
+ * report a difference nobody could ever see.
+ */
+function samePixel(one, a, two, b) {
+  if (one[a + 3] !== two[b + 3]) return false;
+  if (one[a + 3] === 0) return true;
+  return one[a] === two[b] && one[a + 1] === two[b + 1] && one[a + 2] === two[b + 2];
+}
+
+function differenceText(frame, atlasFile, difference) {
+  return (
+    `atlas pixels do not match "${frame.file}": first difference at ${atlasFile} ` +
+    `(${frame.frame.x + difference.x},${frame.frame.y + difference.y}), which is (${difference.x},${difference.y}) ` +
+    `in the frame — atlas has ${difference.atlas}, "${frame.file}" has ${difference.sprite}; ` +
+    `${difference.differing} of ${difference.total} px differ`
+  );
+}
+
+function colourText(data, at) {
+  return `rgba(${data[at]},${data[at + 1]},${data[at + 2]},${data[at + 3]})`;
 }
 
 /** Every frame rectangle must lie inside the atlas it indexes. */
@@ -318,21 +445,185 @@ function checkArchiveHygiene(entries, manifest, report) {
 
 // ── PNG ───────────────────────────────────────────────────────────────────
 
+/** Samples per pixel for each PNG colour type. Anything else is unsupported. */
+const PNG_SAMPLES = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+
 /**
- * Read width and height from the IHDR chunk. Cheap and dependency-free: the
- * first 8 bytes are the signature, then a 4-byte length, `IHDR`, then two
- * big-endian uint32s.
+ * Decode a PNG into 8-bit RGBA.
+ *
+ * Enough of the format to read what any canvas encoder emits, and then some:
+ * bit depth 8 or 16, colour types 0 (grey), 2 (RGB), 3 (palette), 4 (grey and
+ * alpha) and 6 (RGBA), all five row filters, `tRNS` transparency. 16-bit
+ * samples are reduced to their high byte, which is what a texture upload does.
+ * Interlaced and sub-byte depths throw with the reason: an atlas this cannot
+ * read is an atlas nothing has verified, and saying so is the honest answer.
+ *
+ * Written out here rather than imported from `test/support/png.ts` because this
+ * script must run under a bare `node tools/reference-adapter.mjs <archive.zip>`
+ * with no TypeScript in the loop, as a downstream importer would.
  */
-function readPngSize(buffer) {
-  if (buffer.length < 24) return null;
+function decodePng(buffer) {
+  if (buffer.length < 8) throw new Error(`only ${buffer.length} bytes, too short to be a PNG`);
   for (let index = 0; index < PNG_SIGNATURE.length; index++) {
-    if (buffer[index] !== PNG_SIGNATURE[index]) return null;
+    if (buffer[index] !== PNG_SIGNATURE[index]) throw new Error('bad PNG signature');
   }
-  if (buffer.toString('ascii', 12, 16) !== 'IHDR') return null;
-  const width = buffer.readUInt32BE(16);
-  const height = buffer.readUInt32BE(20);
-  if (width === 0 || height === 0) return null;
-  return { width, height };
+
+  let header = null;
+  let palette = null;
+  let transparency = null;
+  const parts = [];
+  let offset = 8;
+
+  while (offset + 8 <= buffer.length) {
+    const length = buffer.readUInt32BE(offset);
+    const type = buffer.toString('ascii', offset + 4, offset + 8);
+    const data = buffer.subarray(offset + 8, offset + 8 + length);
+    if (data.length < length) throw new Error(`truncated ${type} chunk`);
+
+    if (type === 'IHDR') header = readPngHeader(data);
+    else if (type === 'PLTE') palette = data;
+    else if (type === 'tRNS') transparency = data;
+    else if (type === 'IDAT') parts.push(data);
+    else if (type === 'IEND') break;
+
+    offset += length + 12;
+  }
+
+  if (!header) throw new Error('no IHDR chunk');
+  if (parts.length === 0) throw new Error('no IDAT chunk');
+  if (header.colourType === 3 && !palette) throw new Error('palette image with no PLTE chunk');
+
+  const { width, height, depth, samples } = header;
+  const bytesPerSample = depth / 8;
+  const bytesPerPixel = samples * bytesPerSample;
+  const stride = width * bytesPerPixel;
+
+  const raw = inflateSync(Buffer.concat(parts));
+  const needed = (stride + 1) * height;
+  if (raw.length < needed) {
+    throw new Error(`IDAT holds ${raw.length} bytes of pixel data, ${needed} needed for ${width}x${height}`);
+  }
+
+  const out = new Uint8Array(width * height * 4);
+  const line = new Uint8Array(stride);
+  const previous = new Uint8Array(stride);
+
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (stride + 1);
+    const filter = raw[rowStart];
+    for (let index = 0; index < stride; index++) {
+      const value = raw[rowStart + 1 + index];
+      const left = index >= bytesPerPixel ? line[index - bytesPerPixel] : 0;
+      const up = previous[index];
+      const upLeft = index >= bytesPerPixel ? previous[index - bytesPerPixel] : 0;
+      line[index] = unfilter(filter, value, left, up, upLeft);
+    }
+    writeRgbaRow(out, y, line, header, palette, transparency);
+    previous.set(line);
+  }
+
+  return { width, height, data: out };
+}
+
+function readPngHeader(data) {
+  if (data.length < 13) throw new Error('truncated IHDR chunk');
+  const width = data.readUInt32BE(0);
+  const height = data.readUInt32BE(4);
+  const depth = data[8];
+  const colourType = data[9];
+  const interlace = data[12];
+
+  if (width === 0 || height === 0) throw new Error(`IHDR declares a ${width}x${height} image`);
+  if (interlace !== 0) throw new Error('interlaced PNGs are not supported');
+  if (depth !== 8 && depth !== 16) {
+    throw new Error(`unsupported bit depth ${depth} (this adapter reads 8 and 16)`);
+  }
+  const samples = PNG_SAMPLES[colourType];
+  if (!samples) throw new Error(`unsupported colour type ${colourType}`);
+  if (colourType === 3 && depth !== 8) throw new Error(`palette images must be 8-bit here, not ${depth}`);
+
+  return { width, height, depth, colourType, samples };
+}
+
+/**
+ * Expand one unfiltered scanline into the RGBA output buffer.
+ *
+ * 16-bit samples keep their high byte — the same reduction a texture upload
+ * performs, and the only one that keeps this comparison in 8-bit space.
+ */
+function writeRgbaRow(out, y, line, header, palette, transparency) {
+  const { width, depth, colourType, samples } = header;
+  const step = depth / 8;
+  const pixel = samples * step;
+
+  for (let x = 0; x < width; x++) {
+    const to = (y * width + x) * 4;
+    const from = x * pixel;
+
+    if (colourType === 0 || colourType === 4) {
+      const grey = line[from];
+      out[to] = grey;
+      out[to + 1] = grey;
+      out[to + 2] = grey;
+      out[to + 3] = colourType === 4 ? line[from + step] : greyAlpha(grey, depth, transparency);
+    } else if (colourType === 2 || colourType === 6) {
+      const r = line[from];
+      const g = line[from + step];
+      const b = line[from + step * 2];
+      out[to] = r;
+      out[to + 1] = g;
+      out[to + 2] = b;
+      out[to + 3] = colourType === 6 ? line[from + step * 3] : rgbAlpha(r, g, b, depth, transparency);
+    } else {
+      const index = line[from];
+      out[to] = palette[index * 3] ?? 0;
+      out[to + 1] = palette[index * 3 + 1] ?? 0;
+      out[to + 2] = palette[index * 3 + 2] ?? 0;
+      out[to + 3] = transparency && index < transparency.length ? transparency[index] : 255;
+    }
+  }
+}
+
+/** `tRNS` for greyscale is one 16-bit sample: the shade that is transparent. */
+function greyAlpha(grey, depth, transparency) {
+  if (!transparency || transparency.length < 2 || depth !== 8) return 255;
+  return transparency.readUInt16BE(0) === grey ? 0 : 255;
+}
+
+/** `tRNS` for truecolour is three 16-bit samples: the colour that is transparent. */
+function rgbAlpha(r, g, b, depth, transparency) {
+  if (!transparency || transparency.length < 6 || depth !== 8) return 255;
+  const clear =
+    transparency.readUInt16BE(0) === r &&
+    transparency.readUInt16BE(2) === g &&
+    transparency.readUInt16BE(4) === b;
+  return clear ? 0 : 255;
+}
+
+function unfilter(filter, value, left, up, upLeft) {
+  switch (filter) {
+    case 0:
+      return value;
+    case 1:
+      return (value + left) & 0xff;
+    case 2:
+      return (value + up) & 0xff;
+    case 3:
+      return (value + ((left + up) >> 1)) & 0xff;
+    case 4:
+      return (value + paeth(left, up, upLeft)) & 0xff;
+    default:
+      throw new Error(`unknown PNG row filter ${filter}`);
+  }
+}
+
+function paeth(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  return pb <= pc ? b : c;
 }
 
 // ── Ajv error formatting ──────────────────────────────────────────────────
@@ -362,6 +653,8 @@ class Report {
     this.warnings = [];
     this.frameCount = 0;
     this.lines = [];
+    /** Set when the archive could not be opened at all — the documented exit 2. */
+    this.unreadable = false;
     this.write('sprite-segmenter reference adapter');
     this.write(`archive: ${archivePath}`);
     this.write('');
@@ -388,6 +681,12 @@ class Report {
 
   note(text) {
     this.write(`      ${text}`);
+  }
+
+  /** Something an importer should know about but that is not a failure. */
+  warn(text) {
+    this.write(`      warn: ${text}`);
+    this.warnings.push(text);
   }
 
   section(title) {
@@ -426,9 +725,15 @@ class Report {
     for (const entry of entries) this.write(`    ${entry}`);
   }
 
+  /**
+   * The archive could not be opened at all — a different answer from "it opened
+   * and failed a check", and the one the header documents as exit 2. A caller
+   * distinguishing the two can tell "your build is broken" from "your path is".
+   */
   fatal(message) {
     this.write(`  FAIL ${message}`);
     this.problems.push(message);
+    this.unreadable = true;
   }
 
   finish() {
@@ -448,7 +753,7 @@ class Report {
       this.write(`  ${String(index + 1).padStart(2)}. ${problem}`);
     });
     process.stdout.write(`${this.lines.join('\n')}\n`);
-    process.exit(EXIT_INVALID);
+    process.exit(this.unreadable ? EXIT_UNREADABLE : EXIT_INVALID);
   }
 }
 

@@ -199,6 +199,11 @@ const PRECISION = 6;
  *
  * Async because reading pixels off an `ImageBitmap` or `Blob` may require
  * `createImageBitmap`; nothing else here awaits.
+ *
+ * Throws `AtlasTooLargeError` when the selection cannot be packed inside
+ * `MAX_ATLAS_SIDE` on both axes. Nothing is dropped to make it fit: an archive
+ * quietly missing a sprite the user selected is a worse outcome than an error
+ * naming the two things they can change.
  */
 export async function buildManifest(input: BuildManifestInput): Promise<AtlasManifest> {
   const threshold = input.alphaThreshold ?? DEFAULT_ALPHA_THRESHOLD;
@@ -212,10 +217,14 @@ export async function buildManifest(input: BuildManifestInput): Promise<AtlasMan
     measured.push(await measureSprite(toSpriteInput(entry), input, threshold, takenFiles, takenNames));
   }
 
-  // Pass two: pack, then write each frame against its placement.
+  // Pass two: pack, then write each frame against its placement. The names go
+  // in so an atlas that cannot fit can say which sprite is the problem — this
+  // throws `AtlasTooLargeError` rather than planning a texture nothing can
+  // allocate.
   const layout = packAtlas(
     measured.map((item) => item.geometry.spriteSourceSize),
     ATLAS_GUTTER,
+    measured.map((item) => item.name),
   );
 
   const frames: AtlasFrame[] = measured.map((item, index) => {
@@ -463,8 +472,66 @@ export interface AtlasLayout {
   placements: AtlasPlacement[];
 }
 
-/** Largest atlas this packer will produce before giving up on squareness. */
-const MAX_ATLAS_SIDE = 16384;
+/**
+ * Largest atlas this packer will produce, on EITHER axis.
+ *
+ * This is a real ceiling, not a preference. An atlas is allocated as a canvas,
+ * PNG-encoded and then decoded again by whoever imports it, so its cost is
+ * `side² × 4` bytes several times over: 8192² is 256 MiB per copy, which the
+ * reference machine (4-core laptop, 16 GB) can just about carry. The previous
+ * value, 16384, is 1 GiB per copy and past both what a browser will hand out
+ * and `MAX_TEXTURE_SIZE` on a great deal of hardware — a bound nobody could
+ * rely on. It also only bounded the packer's candidate WIDTHS: height was
+ * whatever the shelves came to, so a dense sheet at 6× export scale planned an
+ * atlas no GPU would take and `exportArchive` then tried to allocate it.
+ *
+ * Both axes are bounded now, and a selection that cannot fit raises
+ * `AtlasTooLargeError` rather than being silently truncated or partly dropped.
+ */
+export const MAX_ATLAS_SIDE = 8192;
+
+/**
+ * Raised when a selection cannot be packed inside `MAX_ATLAS_SIDE`.
+ *
+ * Carries the numbers a caller needs to say something useful, and a message
+ * that already names the two ways out — a smaller export scale, or fewer
+ * sprites — because the alternatives are the user's, not the code's.
+ */
+export class AtlasTooLargeError extends Error {
+  /** The per-axis cap that was exceeded. */
+  readonly limit: number;
+  /** Smallest atlas the selection needs, or the offending sprite's own size. */
+  readonly required: ManifestSize;
+
+  constructor(message: string, detail: { limit: number; required: ManifestSize }) {
+    super(message);
+    this.name = 'AtlasTooLargeError';
+    this.limit = detail.limit;
+    this.required = detail.required;
+  }
+}
+
+/**
+ * Refuse an atlas that cannot be allocated. Shared by the packer and the
+ * exporter so a hand-built manifest cannot reach a canvas the packer would
+ * never have planned.
+ */
+export function assertAtlasFits(atlas: ManifestSize, describe = 'This atlas'): void {
+  const { width, height } = atlas;
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) {
+    throw new AtlasTooLargeError(
+      `${describe} is ${width}x${height} px, which is not a size anything can be drawn into.`,
+      { limit: MAX_ATLAS_SIDE, required: { width, height } },
+    );
+  }
+  if (width > MAX_ATLAS_SIDE || height > MAX_ATLAS_SIDE) {
+    throw new AtlasTooLargeError(
+      `${describe} is ${width}x${height} px, past the ${MAX_ATLAS_SIDE}x${MAX_ATLAS_SIDE} px limit. ` +
+        'Reduce the export scale, or select fewer sprites, and export again.',
+      { limit: MAX_ATLAS_SIDE, required: { width, height } },
+    );
+  }
+}
 
 /**
  * Deterministic shelf packer.
@@ -477,33 +544,70 @@ const MAX_ATLAS_SIDE = 16384;
  * tend to cluster around a few heights.
  *
  * Several candidate widths are tried — every power of two that can hold the
- * widest box, up to `MAX_ATLAS_SIDE` — and the one whose power-of-two bounds
- * have the smallest area wins, preferring the squarer layout on a tie. Both
- * dimensions are rounded up to a power of two because some GPUs still want it
- * and no engine minds it.
+ * widest box, up to `MAX_ATLAS_SIDE` — and the smallest-area layout that fits
+ * inside the cap on BOTH axes wins, preferring the squarer layout on a tie.
+ * Both dimensions are rounded up to a power of two because some GPUs still want
+ * it and no engine minds it.
+ *
+ * When nothing fits, this throws `AtlasTooLargeError` naming the smallest atlas
+ * the selection would need. Dropping a sprite instead would hand back an
+ * archive missing pixels the manifest promises, which is worse than an error a
+ * user can act on.
  *
  * `gutter` is the transparent margin left after each box; it is not included in
- * the returned rectangles and does not pad the atlas edges.
+ * the returned rectangles and does not pad the atlas edges. `labels` is
+ * index-aligned with `boxes` and used only to name a box in an error.
  */
-export function packAtlas(boxes: ManifestSize[], gutter = ATLAS_GUTTER): AtlasLayout {
+export function packAtlas(
+  boxes: ManifestSize[],
+  gutter = ATLAS_GUTTER,
+  labels: readonly string[] = [],
+): AtlasLayout {
   if (boxes.length === 0) return { width: 1, height: 1, placements: [] };
 
   const order = boxes
     .map((box, index) => ({ index, width: Math.max(1, Math.round(box.width)), height: Math.max(1, Math.round(box.height)) }))
     .sort((a, b) => b.height - a.height || b.width - a.width || a.index - b.index);
 
+  // A single box past the cap can never be placed, whatever the rest of the
+  // selection does — so it is named, in input order, before anything is packed.
+  for (const box of [...order].sort((a, b) => a.index - b.index)) {
+    if (box.width <= MAX_ATLAS_SIDE && box.height <= MAX_ATLAS_SIDE) continue;
+    const name = labels[box.index] ?? `sprite ${box.index + 1}`;
+    throw new AtlasTooLargeError(
+      `"${name}" is ${box.width}x${box.height} px at this export scale, larger than the ` +
+        `${MAX_ATLAS_SIDE} px atlas limit on its own. Reduce the export scale, or deselect it.`,
+      { limit: MAX_ATLAS_SIDE, required: { width: box.width, height: box.height } },
+    );
+  }
+
   const widest = order.reduce((max, box) => Math.max(max, box.width), 1);
   let best: AtlasLayout | null = null;
+  let smallestOverflow: AtlasLayout | null = null;
 
   for (let candidate = nextPowerOfTwo(widest); candidate <= MAX_ATLAS_SIDE; candidate *= 2) {
     const layout = shelfPack(order, candidate, gutter);
-    if (!best || isBetterLayout(layout, best)) best = layout;
+    // Width cannot exceed the candidate (every box fits it, and it is a power
+    // of two), so only the shelves' total height can overflow.
+    if (layout.height <= MAX_ATLAS_SIDE) {
+      if (!best || isBetterLayout(layout, best)) best = layout;
+    } else if (!smallestOverflow || isBetterLayout(layout, smallestOverflow)) {
+      smallestOverflow = layout;
+    }
     // Once a candidate is wide enough to hold everything on one shelf, wider
     // candidates can only get worse.
     if (candidate >= totalWidth(order, gutter)) break;
   }
 
-  return best ?? shelfPack(order, nextPowerOfTwo(widest), gutter);
+  if (best) return best;
+
+  const needed = smallestOverflow ?? shelfPack(order, MAX_ATLAS_SIDE, gutter);
+  throw new AtlasTooLargeError(
+    `These ${boxes.length} sprites need an atlas of at least ${needed.width}x${needed.height} px at this ` +
+      `export scale, past the ${MAX_ATLAS_SIDE}x${MAX_ATLAS_SIDE} px limit. Reduce the export scale, or ` +
+      'select fewer sprites, and export again.',
+    { limit: MAX_ATLAS_SIDE, required: { width: needed.width, height: needed.height } },
+  );
 }
 
 interface OrderedBox {

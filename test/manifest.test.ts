@@ -15,6 +15,8 @@ import { deflateSync, inflateSync } from 'node:zlib';
 import JSZip from 'jszip';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
+  AtlasTooLargeError,
+  MAX_ATLAS_SIDE,
   buildManifest,
   defaultPivot,
   frameGeometry,
@@ -27,12 +29,14 @@ import {
 } from '../src/core/manifest/build';
 import { validateManifest } from '../src/core/manifest/schema';
 import { exportArchive } from '../src/core/export/zip';
-import { isCancelled } from '../src/core/imageOps';
+import { isCancelled, type PixelBuffer } from '../src/core/imageOps';
 import {
   DEFAULT_OPTIONS,
+  type Rect,
   type SpriteAlternative,
   type SpriteData,
 } from '../src/core/contracts';
+import { decodePng } from './support/png';
 
 // ── Fixtures ──────────────────────────────────────────────────────────────
 
@@ -371,6 +375,38 @@ async function entryBytes(zip: JSZip, name: string): Promise<Buffer> {
   return Buffer.from(await file.async('uint8array'));
 }
 
+// ── Atlas tampering ───────────────────────────────────────────────────────
+//
+// A verification that has never failed is not a verification. These forge the
+// two ways an atlas can be wrong while every number in the manifest stays
+// true — the right rectangle holding the wrong sprite, and the right sprite
+// blitted a pixel off — which is precisely the class of defect a check on the
+// standalone PNG's header cannot see.
+
+function readBlock(image: PixelBuffer, rect: Rect): Uint8ClampedArray {
+  const block = new Uint8ClampedArray(rect.width * rect.height * 4);
+  for (let y = 0; y < rect.height; y++) {
+    const from = ((rect.y + y) * image.width + rect.x) * 4;
+    block.set(image.data.subarray(from, from + rect.width * 4), y * rect.width * 4);
+  }
+  return block;
+}
+
+function writeBlock(image: PixelBuffer, rect: Rect, block: Uint8ClampedArray): void {
+  for (let y = 0; y < rect.height; y++) {
+    const to = ((rect.y + y) * image.width + rect.x) * 4;
+    image.data.set(block.subarray(y * rect.width * 4, (y + 1) * rect.width * 4), to);
+  }
+}
+
+/** Decode `atlas.png`, let `tamper` move its pixels, and write the archive back. */
+async function tamperAtlas(zip: JSZip, tamper: (atlas: PixelBuffer) => void): Promise<Buffer> {
+  const atlas = decodePng(await entryBytes(zip, 'atlas.png'));
+  tamper(atlas);
+  zip.file('atlas.png', encodePng(atlas.width, atlas.height, atlas.data));
+  return zip.generateAsync({ type: 'nodebuffer' });
+}
+
 /** Run the published adapter over an archive; returns its report and exit code. */
 function runAdapter(bytes: Buffer): { code: number; output: string } {
   const dir = mkdtempSync(join(tmpdir(), 'sprite-adapter-'));
@@ -508,6 +544,29 @@ describe('buildManifest', () => {
     expect(first(manifest.frames).spriteSourceSize).toEqual({ x: 4, y: 6, width: 8, height: 8 });
   });
 
+  it('refuses to plan an atlas past the size limit, and names the sprite', async () => {
+    const input = fixtureInput();
+    input.sprites = [
+      {
+        sprite: sprite({
+          id: 's9',
+          name: 'wide_banner',
+          region: { x: 0, y: 0, width: 4096, height: 1 },
+          image: pixels(4096, 1, 'all'),
+        }),
+        // 4096 px wide at 6x is the top of the shipped export-scale list; 4x
+        // already puts one sprite past a whole atlas.
+        scale: 4,
+      },
+    ];
+
+    await expect(buildManifest(input)).rejects.toThrow(AtlasTooLargeError);
+    await expect(buildManifest(input)).rejects.toThrow(
+      /"wide_banner" is 16384x4 px at this export scale/,
+    );
+    await expect(buildManifest(input)).rejects.toThrow(/Reduce the export scale/);
+  });
+
   it('is deterministic: the same input twice serialises to identical bytes', async () => {
     const one = serialiseManifest(await buildManifest(fixtureInput()));
     const two = serialiseManifest(await buildManifest(fixtureInput()));
@@ -620,6 +679,66 @@ describe('packAtlas', () => {
       height: 32,
       placements: [{ x: 0, y: 0, width: 32, height: 32 }],
     });
+  });
+
+  // The cap. Before it, `MAX_ATLAS_SIDE` bounded the candidate WIDTHS only:
+  // height was whatever the shelves came to, so a dense sheet at a high export
+  // scale planned an atlas past every GPU limit and the exporter went on to
+  // allocate a canvas of exactly that size.
+  it('fills both axes right up to the limit when the selection just fits', () => {
+    const boxes = Array.from({ length: 16 }, () => ({ width: 2048, height: 2048 }));
+    const layout = packAtlas(boxes, 0);
+
+    expect({ width: layout.width, height: layout.height }).toEqual({
+      width: MAX_ATLAS_SIDE,
+      height: MAX_ATLAS_SIDE,
+    });
+    expect(layout.placements).toHaveLength(16);
+    for (const placement of layout.placements) {
+      expect(placement.x + placement.width).toBeLessThanOrEqual(MAX_ATLAS_SIDE);
+      expect(placement.y + placement.height).toBeLessThanOrEqual(MAX_ATLAS_SIDE);
+    }
+  });
+
+  it('refuses a selection that cannot fit, naming the atlas it would need', () => {
+    const boxes = Array.from({ length: 20 }, () => ({ width: 2048, height: 2048 }));
+
+    expect(() => packAtlas(boxes, 0)).toThrow(AtlasTooLargeError);
+    // Says how far past the limit it is, and both ways out — never drops a
+    // sprite to make the numbers work.
+    expect(() => packAtlas(boxes, 0)).toThrow(
+      /These 20 sprites need an atlas of at least 8192x16384 px/,
+    );
+    expect(() => packAtlas(boxes, 0)).toThrow(
+      /Reduce the export scale, or select fewer sprites/,
+    );
+  });
+
+  it('refuses a single sprite bigger than the whole atlas, and names it', () => {
+    const boxes = [
+      { width: 64, height: 64 },
+      { width: MAX_ATLAS_SIDE + 1, height: 64 },
+    ];
+
+    expect(() => packAtlas(boxes, 1, ['coin', 'banner'])).toThrow(AtlasTooLargeError);
+    expect(() => packAtlas(boxes, 1, ['coin', 'banner'])).toThrow(
+      /"banner" is 8193x64 px at this export scale, larger than the 8192 px atlas limit on its own/,
+    );
+    // The advice differs from the many-sprites case: deselecting the others
+    // would not help.
+    expect(() => packAtlas(boxes, 1, ['coin', 'banner'])).toThrow(/or deselect it/);
+  });
+
+  it('carries the numbers a caller needs on the error itself', () => {
+    try {
+      packAtlas([{ width: MAX_ATLAS_SIDE * 2, height: 8 }], 1, ['banner']);
+      throw new Error('expected packAtlas to throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(AtlasTooLargeError);
+      expect((error as AtlasTooLargeError).name).toBe('AtlasTooLargeError');
+      expect((error as AtlasTooLargeError).limit).toBe(MAX_ATLAS_SIDE);
+      expect((error as AtlasTooLargeError).required).toEqual({ width: MAX_ATLAS_SIDE * 2, height: 8 });
+    }
   });
 });
 
@@ -953,7 +1072,84 @@ describe('exportArchive', () => {
 
     const result = runAdapter(Buffer.from(await blob.arrayBuffer()));
     expect(result.output).toContain('RESULT: PASS');
+    // The pass has to be a pass of the check that matters: the adapter says how
+    // many frames it compared against the atlas, and it must be all of them.
+    expect(result.output).toContain('2 of 2 frame(s) compared against atlas.png pixel for pixel');
+    expect(result.output).not.toContain('not compared');
     expect(result.code).toBe(0);
+  });
+
+  it('fails the reference adapter when the atlas holds the wrong sprite in the right rectangle', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+    const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 1 }));
+
+    const [one, two] = manifest.frames;
+    if (!one || !two) throw new Error('expected two frames');
+
+    // Nothing in the manifest changes and neither standalone PNG moves: the
+    // rectangles are the right size, in the right place, and hold each other's
+    // pixels. Every check this adapter had before this one still passes.
+    const bytes = await tamperAtlas(zip, (atlas) => {
+      const red = readBlock(atlas, one.frame);
+      const blue = readBlock(atlas, two.frame);
+      writeBlock(atlas, one.frame, blue);
+      writeBlock(atlas, two.frame, red);
+    });
+
+    const result = runAdapter(bytes);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`frames[0] "${one.name}"`);
+    expect(result.output).toContain(`atlas pixels do not match "${one.file}"`);
+    // Both colours are named, so a reader can see which sprite landed where:
+    // blue is in the atlas where red belongs.
+    expect(result.output).toContain('atlas has rgba(0,0,255,255)');
+    expect(result.output).toContain(`"${one.file}" has rgba(255,0,0,255)`);
+    expect(result.output).toContain('1024 of 1024 px differ');
+  });
+
+  it('fails the reference adapter when one frame is blitted a pixel off', async () => {
+    const sprites = [canvasSprite('a', 'idle', { x: 0, y: 0, width: 32, height: 32 }, [255, 0, 0])];
+    const manifest = await buildFrom(sprites);
+    const zip = await readArchive(await exportArchive({ sprites, manifest, scale: 1 }));
+    const frame = first(manifest.frames);
+
+    // The sprite shifted one column right inside its own rectangle: the rect is
+    // right, the blit offset is not. The sprite is one flat colour, so only the
+    // column that fell off the edge gives it away — which is exactly how an
+    // off-by-one reaches an engine unnoticed.
+    const bytes = await tamperAtlas(zip, (atlas) => {
+      const block = readBlock(atlas, frame.frame);
+      const shifted = new Uint8ClampedArray(block.length);
+      for (let y = 0; y < frame.frame.height; y++) {
+        for (let x = 1; x < frame.frame.width; x++) {
+          const from = (y * frame.frame.width + x - 1) * 4;
+          shifted.set(block.subarray(from, from + 4), (y * frame.frame.width + x) * 4);
+        }
+      }
+      writeBlock(atlas, frame.frame, shifted);
+    });
+
+    const result = runAdapter(bytes);
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`atlas pixels do not match "${frame.file}"`);
+    expect(result.output).toContain('which is (0,0) in the frame');
+    expect(result.output).toContain('atlas has rgba(0,0,0,0)');
+    expect(result.output).toContain(`"${frame.file}" has rgba(255,0,0,255)`);
+    expect(result.output).toContain('32 of 1024 px differ');
+  });
+
+  it('refuses to allocate an atlas canvas past the size limit', async () => {
+    const sprites = duplicateNameSprites();
+    const manifest = await buildFrom(sprites);
+    // A manifest this module did not plan — hand-edited, or from another tool.
+    // `createCanvas` would ask for width x height x 4 bytes without blinking.
+    manifest.atlas = { ...manifest.atlas, height: MAX_ATLAS_SIDE * 4 };
+
+    await expect(exportArchive({ sprites, manifest, scale: 1 })).rejects.toThrow(AtlasTooLargeError);
+    await expect(exportArchive({ sprites, manifest, scale: 1 })).rejects.toThrow(
+      /past the 8192x8192 px limit\. Reduce the export scale, or select fewer sprites/,
+    );
   });
 
   it('fails the reference adapter when two atlas rectangles are made to overlap', async () => {
