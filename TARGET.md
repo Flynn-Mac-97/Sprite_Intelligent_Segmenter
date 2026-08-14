@@ -2,73 +2,80 @@
 
 ## Contract status
 
-complete — baselines set by the assistant under delegation (2026-08-13), labelled SUGGESTION; any owner override reopens that row.
+provisional — three blocking unknowns: the owner has not decided whether this branch may be published, no independent evaluator is staffed for any acceptance check, and the set of primary controls that outcome 4 is scored against is still unsigned. Build checks are all executable today.
 
 ## North star
 
-A sprite artist or tools engineer completes import → detect → correct → review → name → export of engine-ready sprites plus a manifest in one browser session, signed-out and offline; opted-in generation routes through the hosted metered service, which never exposes a provider credential nor keeps pixels.
+A sprite artist or tools engineer opens the published tool, imports a sheet they brought themselves, corrects every mis-detection in-app, and exports engine-ready sprites plus a manifest — signed-out, offline, in one browser session. Opted-in generation routes through the hosted metered service, which never exposes a provider credential nor keeps their pixels.
 
 ## Authority and protected intent
 
 - USER: enterprise-grade readiness; whole workflow in-browser; full feature coverage; Norman's design principles govern the interface; restrained game-dev visuals.
-- USER (2026-08-13): production is a subscription token service — shared models via the site's server; export is one engine-neutral JSON manifest; bytes transit-only; core works signed-out offline; account gates generation; local dev keeps the env-key path.
-- USER (`AGENTS.md:111-119`): regeneration non-destructive; generation separate from export/downscale; prompts asset-agnostic; alternatives model (`src/types.ts:12-30`) protected.
+- USER (2026-08-13): production is a subscription token service; export is one engine-neutral JSON manifest; bytes transit-only; core works signed-out offline; account gates generation; local dev keeps the env-key path.
+- USER (`AGENTS.md:111-119`): regeneration non-destructive; generation separate from export/downscale; prompts asset-agnostic; alternatives model protected.
 - SUGGESTION (assistant, delegated): reference machine = 4-core x86 laptop, 16 GB RAM, current Chrome; largest sheet = 4096×4096 RGBA; anchor = 4.5:1 text, 3:1 large text and control boundaries.
+- LOCAL: five build cycles produced 268 passing tests at `a5ac19d`, none of which observe the published artifact, and all of whose inputs the builder authored.
 
 ## Must-pass outcomes
 
-1. **Round-trip completeness.** Any mis-detection is fixable in-app (split, merge, add, delete, resize); export carries sprites plus a versioned JSON manifest — frame rect, trim, pivot, source hash, provenance — valid against a schema.
-2. **Operable and recoverable.** All state changes undo/redo; full keyboard operation including the modal viewer; the reference sheet processes without blocking the UI, with progress and cancel.
-3. **Metered-service trust.** Browser never holds a provider credential; quota and debit decided server-side; bytes never persisted; failures actionable; provenance survives export.
-4. **Principled interface.** Every primary control satisfies Norman's six principles on a published checklist — visibility, feedback, constraints, mapping, consistency, affordance; one token system governs all UI, verified in both themes at the anchor.
+1. **Delivered and credential-free.** The artifact users open is the build under test; it carries no credential input; the core path runs signed-out and offline; and the metered service holds its debit, refund and retention invariants.
+2. **Round-trip completeness on inputs we did not author.** Every sheet in a corpus that includes real third-party art reaches a schema-valid, self-consistent archive using only in-app corrections.
+3. **Operable in the browser.** All state changes undo and redo; the whole task runs keyboard-only; and the real worker path on the reference sheet stays inside the task budget measured in a browser.
+4. **Principled interface, checked by machine where a machine can check it.** Every primary control satisfies Norman's six principles; one token system governs all UI; contrast is verified by an executed test, not a written table.
 
 ## Evidence map
 
 | Reference | Tier / lane / mode | Transferable lesson | Non-transfer | Date | Confidence |
 |---|---|---|---|---|---|
-| Norman's Principles of Design (principles.design) | Secondary compilation of *Design of Everyday Things* | Visibility, feedback, constraints, mapping, consistency, affordance — checkable per control | No thresholds or style | 2026-08-13 | Med |
-| W3C ARIA APG — Dialog (Modal) | Authoritative, official | Modal contains Tab/Shift+Tab, focus in on open, Escape closes, focus returns to trigger | Not perf or style | 2026-08-13 | High |
-| TexturePacker export docs | First-party vendor doc; atlas formats | Finished pipeline ships image **plus** metadata (frame rects, trim, pivot) | Bin-packing, exporters | 2026-08-13 | Med |
-| Inspected project source | LOCAL; read at frozen commit | Gaps: no region editing, no undo, no export metadata, browser-held key, unmanaged viewer focus, main-thread pixel work | Today, not target | `da26f13` | High |
+| W3C ARIA APG — Dialog (Modal) and Radio Group | Authoritative, official | Modal contains Tab, Escape closes, focus returns; a radiogroup owns arrow keys and one tab stop | Not perf, not visual style | 2026-08-13 | High |
+| TexturePacker export docs | First-party vendor doc; atlas formats | A finished pipeline ships image plus metadata, and an importer needs frame, trim triple and pivot | Bin-packing choice, engine presets | 2026-08-13 | Med |
+| Norman's Principles of Design (principles.design) | Secondary compilation of *Design of Everyday Things* | Six principles, checkable per control | No thresholds, no style | 2026-08-13 | Med |
+| Inspected project source | LOCAL; read at frozen commit `a5ac19d` | Delivery gap and self-authored evidence are the two live defects; see artifact manifest | Describes today, not the target | 2026-08-14 | High |
 
 ## Acceptance matrix
 
-| Priority | Outcome | Evidence / test / responsible evaluator | Pass | Boundary | Fail | Provenance | Feasibility / cost |
-|---|---|---|---|---|---|---|---|
-| P0 | 1. Round-trip | Corpus ≥10 sheets (grid, ragged, AI-gen, pre-cut, fringed) end to end; manifests schema-validated, adapter-loaded. Evaluator: tools engineer | Every sheet correct via in-app edits; manifests validate and load unedited | One sheet needs an external editor | Any sheet uncorrectable in-app, or manifest invalid | USER; TexturePacker SOURCE; LOCAL `src/exporter.ts:11-29` | Feasible; large |
-| P0 | 2. Operable | Keyboard-only walkthrough (import → edit → undo/redo → viewer → export); 4096² run traced. Evaluator: QA engineer | Undo/redo restores identical pixels; viewer contains Tab, Escape closes, focus returns to trigger; run ≤20 s, no task over 50 ms, progress every 500 ms, cancel within 200 ms | One action not undoable, or 20-35 s | Mouse needed anywhere, no undo, focus escapes viewer, run over 35 s, or UI blocked | W3C APG SOURCE; baseline SUGGESTION; LOCAL `index.html:226`, `src/app.ts:655-712` | Feasible; large |
-| P0 | 3. Metered-service trust | Deployed-build network/storage inspection; forced 401, quota, 429, timeout, outage; retry, double-submit; store audit. Evaluator: security reviewer | No provider credential client-side; quota and debit server-authoritative, one debit per generation under retry or double-submit; no bytes left server-side; failures name cause and next step; provenance survives export | Cached balance shown, corrected by a server call before spend | Provider key in browser, client-trusted balance, double-debit, bytes persisted, generic errors, or core needing sign-in | USER 2026-08-13; LOCAL `src/app.ts:1170-1188`, `1109-1140`, `714-731` | Feasible; large |
-| P1 | 4. Principled interface | Two evaluators score each primary control against the checklist; token audit; contrast check; 5 first-run sessions. Evaluator: design owner | No primary control fails a principle; no colour or type value outside the token file; 4.5:1 text, 3:1 large text and control boundaries, both themes; ≥4 of 5 export unaided | One secondary control fails one principle, or 3 of 5 | Any primary control fails, anchor missed on a primary screen, or ≤2 of 5 | USER; Norman SOURCE; anchor SUGGESTION | Feasible; medium |
+| Priority | Outcome | Build check (self-verifiable, runnable today) | Acceptance check, evaluator, staffing | Pass | Boundary | Fail | Provenance | Feasibility / cost |
+|---|---|---|---|---|---|---|---|---|
+| P0 | 1. Delivered and credential-free | `npm run build:pages`, then CI's credential grep over `dist/**`; `npm test` service + durability suites (67 tests) covering one-debit-under-retry, refund on failure, ledger survives restart, no image bytes in the ledger file | Fetch the published URL; inspect DOM, network and storage; force 401/quota/429/timeout; load the core path with the network disabled. Evaluator: owner (SCHEDULED) for the deployed-build inspection; independent security reviewer (UNSTAFFED) for the adversarial pass | Published URL serves this branch; no credential input in the served DOM; core import→detect→correct→export completes with the network disabled; no provider credential reachable client-side; one debit per generation under retry | Published, credential-free, but the metered path is unreachable because the service is not yet hosted | Published build differs from the build under test, any credential input served, core path requires an account, or a retry double-debits | USER 2026-08-13; LOCAL `main:index.html:177`, `.github/workflows/deploy-pages.yml:5` | Feasible; medium |
+| P0 | 2. Round-trip on inputs we did not author | `npm test` corpus suite over the 11 builder-authored fixtures, each ending in a `tools/reference-adapter.mjs` subprocess at exit 0, extended so the adapter decodes `atlas.png` and compares each frame's sub-rectangle against its standalone PNG | Same pipeline over ≥3 sheets the builder did not author, including one AI-generated and one hand-drawn with outline and shadow. Oracle: each sheet's own source of truth — the frame count and layout declared by whoever made it — never this detector's output. Evaluator: tools engineer importing one export into a named engine (UNSTAFFED) | Every corpus sheet, builder-authored and third-party, reaches a schema-valid archive whose atlas pixels match its frames, using only in-app corrections | One third-party sheet needs a correction the UI cannot express, and the gap is named | Any sheet uncorrectable in-app, atlas pixels disagree with frames, or the third-party corpus is absent | USER; TexturePacker SOURCE; LOCAL `tools/reference-adapter.mjs:154-186`, `tools/make-fixtures.mjs` | Feasible; large |
+| P0 | 3. Operable in the browser | `npm test` (268 tests): command inverses restore identical bitmaps, jsdom suites for modal and grid keyboard maps, headless budgets on the 4096² sheet | Browser trace through the real worker on the 4096² sheet with a `longtask` PerformanceObserver, plus a keyboard-only walkthrough import→edit→undo/redo→viewer→export. Evaluator: QA engineer (UNSTAFFED); owner (SCHEDULED) for the keyboard walkthrough | No `longtask` over 50 ms in the browser during a full import; undo and redo restore identical pixels; the walkthrough completes with no pointer input | One long task between 50 and 80 ms, or one action requiring the pointer where a documented key exists | Any step needs the pointer, undo loses pixels, or the browser trace shows repeated tasks over 80 ms | W3C APG SOURCE; baseline SUGGESTION; LOCAL `test/budgets.test.ts:11-30` | Feasible; medium |
+| P1 | 4. Principled interface | Executed contrast test parsing `styles/tokens.css` and the rendered DOM, covering opacity composites and all three preview surfaces; token audit; a jsdom test for the zoom radiogroup's arrow keys and single tab stop | Two evaluators independently score every control on the signed primary-control list against the six principles; five unmoderated first-run sessions. Evaluator: design owner plus one independent scorer (UNSTAFFED); five first-run users (UNSTAFFED) | Contrast test passes for every shipped pair in both themes; no primary control fails a principle; ≥4 of 5 participants export unaided | One secondary control fails one principle, or 3 of 5 participants succeed | Any primary control fails, the contrast test is absent or failing, or ≤2 of 5 succeed | USER; Norman SOURCE; anchor SUGGESTION; LOCAL `src/ui/panels/WorkspacePanel.tsx:394` | Feasible; medium |
+
+**Binding thresholds.** Contrast binds first: composited card text measures 2.86:1 in light theme today against a 4.5:1 anchor. The browser `longtask` limit binds second and is unmeasured; the headless subset uses 45% of it and excludes decode, both canvas bridges, cropping and preview raster.
 
 ## Anti-goals
 
-- Never overwrite `SpriteData.canvas` (`AGENTS.md:113`); never require an account, network, or provider for core detect/slice/export; never fold generation upscale into export scaling.
+- Never overwrite `SpriteData.canvas`; never require an account, network, or provider for core detect/slice/export; never fold generation upscale into export scaling.
 - No server-side asset persistence, no telemetry beyond metering, no browser-held provider key, no taste-only redesign.
+- No superseded implementation left where a test can still satisfy a criterion against it, and no builder-authored corpus presented as real-world evidence.
 
 ## Unknowns and assumptions
 
-- UNKNOWN (**non-blocking**): which controls count as primary (owner signs the list first); per-generation token-cost model.
-- ASSUMPTION (INFERENCE): single-operator desktop browser; no multi-user editing. Baselines stand until the owner replaces them.
+- UNKNOWN (**blocking**): may this branch be published to the live URL? Outcome 1 cannot be judged until the artifact under test is the artifact served.
+- UNKNOWN (**blocking**): which controls count as primary for outcome 4. The graded party currently supplies that list, so the owner signs it before scoring.
+- UNKNOWN (**blocking**): who staffs the independent evaluators, and by when. Every acceptance check above is unstaffed or owner-only.
+- UNKNOWN (**non-blocking**): per-generation token-cost model; whether a saveable project file is in scope.
+- ASSUMPTION (INFERENCE): single-operator desktop browser; no multi-user editing.
 
 ## Research appendix
 
 **Capability:** P1 — browsing and local artifact inspection available.
 
-**Artifact manifest** — repo `Sprite_Intelligent_Segmenter`, commit `da26f13d1eab6502a78cf2a5092851057300f05a`, tree clean at inspection:
+**Artifact manifest** — repo `Sprite_Intelligent_Segmenter`, branch `react-migration`, commit `a5ac19d`, one untracked settings file at inspection:
 
-- `src/app.ts:714-731` — regeneration gated by `window.location.hostname` check against `github.io`.
-- `src/app.ts:1170-1188` — key read/written to `localStorage` in plaintext; `1109-1140` — key sent from browser in the `/api/regenerate` JSON body. Both are the BYO-key path the hosted build must drop.
-- `index.html:226` + `src/app.ts:655-712` — `role="dialog" aria-modal="true"` viewer; Escape handled at document level; no focus move on open, no Tab containment, no focus return on close.
-- `src/exporter.ts:11-29` — export writes only `<name>.png` ZIP entries; no frame/atlas metadata.
-- `server/openrouter-core.mjs:12-84` — server supports a server-side key, but `body.apiKey` overrides it; the hosted build must reject that field.
-- `src/processors/*`, `src/app.ts:311` — per-pixel work synchronous on the main thread; grep `Worker|OffscreenCanvas|requestIdleCallback` across `src/` → no matches.
-- Grep `undo|redo|history` across `src/` → no matches; no manual region add/split/merge exists.
-- `.github/workflows/deploy-pages.yml` — CI runs `test:bg` and `test:scale` only.
+- `.github/workflows/deploy-pages.yml:5` — deploys on push to `main`; all five build cycles live on `react-migration`.
+- `main:index.html:177` — the published branch still serves `<input type="password" id="apiKeyInput">`.
+- `.github/workflows/deploy-pages.yml:38-40` — CI runs `npm test`, then `test:bg` and `test:scale`, which exercise the superseded `src/processors/` tree, including the per-channel-median sampling defect already fixed in `src/core/processors/bgRemover.ts`.
+- `src/app.ts`, `src/main.ts`, `src/exporter.ts`, `src/processors/` — superseded pre-migration implementation, still present.
+- `tools/reference-adapter.mjs:154-186` — compares each frame's declared size against the standalone PNG's header; never decodes `atlas.png`, so wrong pixels in a right rectangle exit 0.
+- `tools/make-fixtures.mjs` — all 11 corpus sheets are builder-generated flat-colour discs and rectangles; no third-party or AI-generated sheet exists.
+- `src/ui/panels/WorkspacePanel.tsx:394` — `role="radiogroup"` with three `role="radio"` children, no arrow-key handler and no roving tabindex.
+- `test/budgets.test.ts:11-30` — states in its own header that it is the headless subset and excludes decode, both `OffscreenCanvas` bridges, cropping, preview raster, and `analyze().cancel()`.
 
-**Baseline rationale (SUGGESTION, assistant-set 2026-08-13):** the reference machine is a mid-range studio laptop rather than a workstation, so the slowest realistic user sets the bar; 4096×4096 RGBA (~67 MB ImageData) is the common max texture size a sprite sheet ships at; the contrast anchor uses the widely applied 4.5:1 / 3:1 pairing. Each is a threshold to argue with, not a measured fact.
+**Oracle note.** Outcome 2's oracle for builder-authored fixtures is the generator's declared layout, which shares an author with the code and can only demonstrate the mechanism. Only the third-party sheets, whose ground truth comes from whoever drew them, can establish real-world correctness.
 
-**Sources:** https://principles.design/examples/don-norman-s-principles-of-design (six principles: visibility, feedback, constraints, mapping, consistency, affordance; sourced to *The Design of Everyday Things*) ; https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/ ; https://www.codeandweb.com/texturepacker/documentation
+**Sources:** https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/ ; https://www.w3.org/WAI/ARIA/apg/patterns/radio/ ; https://www.codeandweb.com/texturepacker/documentation ; https://principles.design/examples/don-norman-s-principles-of-design
 
-**Exclusions:** Norman's three levels of emotional design were considered and dropped at the owner's direction (2026-08-13) in favour of the principles above. No broad accessibility-standard claim — checks are scoped samples (one modal pattern, one contrast pass), not a complete applicable-criteria audit. Billing correctness beyond per-generation debit accuracy, and provider model quality, are out of scope.
+**Exclusions:** No broad accessibility-standard claim — the checks above are two named interaction patterns and one contrast pass, not a complete applicable-criteria audit. Billing correctness beyond per-generation debit accuracy, and provider model quality, remain out of scope.
 
-**Falsification:** Falsified if users of the finished build still leave the browser to fix detections or produce importable metadata; if a keyboard-only operator cannot complete the corpus run; if the core path stops working signed-out and offline; if a hosted generation can be made to double-debit, leak a credential, or leave bytes at rest; or if two evaluators cannot agree on principle scores, which would mean the checklist, not the UI, needs rework.
+**Falsification:** Falsified if a user of the published build leaves the browser to fix a detection or to produce importable metadata; if a keyboard-only operator cannot complete the walkthrough; if a third-party sheet proves uncorrectable in-app; if a hosted generation can be made to double-debit or leak a credential; or if two evaluators cannot agree on principle scores, which would mean the checklist needs rework rather than the UI.
