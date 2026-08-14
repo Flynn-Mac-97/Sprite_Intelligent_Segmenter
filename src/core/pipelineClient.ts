@@ -42,14 +42,35 @@ let pending: PendingJob | null = null;
 let jobCounter = 0;
 
 /**
- * Starts an analysis. The bitmap is *not* transferred, so the caller keeps a
- * usable copy for re-runs and for drawing the untouched source; every bitmap
- * coming back the other way is transferred.
+ * Starts an analysis.
+ *
+ * The caller keeps its `bitmap` — the UI needs it to re-crop hand-edited
+ * regions (`ui/dispatch.ts`), so detaching it would cost outcome 1's "fixable
+ * in-app". Getting it to the worker without detaching it and without blocking
+ * the main thread is the whole problem here, measured in Chrome on a 4096²
+ * sheet:
+ *
+ *   postMessage(bitmap)                     51–68 ms blocked  (structured clone)
+ *   postMessage(bitmap, [bitmap])            0.1 ms           but detaches it
+ *   createImageBitmap(bitmap) + transfer      14–20 ms        the copy materialises
+ *                                                             inside postMessage
+ *   createImageBitmap(blob)   + transfer       0.3 ms         47 ms decode, off-thread
+ *
+ * So the worker gets its *own* bitmap, decoded from `source` when the caller
+ * can supply the encoded bytes and copied from the bitmap when it cannot, and
+ * that one is transferred. Decoding a second time sounds wasteful and is the
+ * cheapest of the four: the decode happens off the main thread, which is the
+ * only thread anyone can feel.
+ *
+ * @param source Encoded bytes of the same image, if the caller still has them.
+ *               Optional purely so existing callers keep working; passing it
+ *               takes the blocking cost from ~14 ms to ~0.3 ms.
  */
 export function analyze(
   bitmap: ImageBitmap,
   options: ProcessingOptions,
   onProgress: (progress: AnalyzeProgress) => void,
+  source?: Blob,
 ): AnalyzeHandle {
   const jobId = `job-${++jobCounter}-${Date.now().toString(36)}`;
 
@@ -65,10 +86,28 @@ export function analyze(
     reject = rej;
   });
 
-  pending = { id: jobId, resolve, reject, onProgress, lastRatio: 0 };
+  const job: PendingJob = { id: jobId, resolve, reject, onProgress, lastRatio: 0 };
+  pending = job;
 
-  const request: AnalyzeRequest = { type: 'analyze', jobId, bitmap, options };
-  instance.postMessage(request);
+  void (async () => {
+    let owned: ImageBitmap;
+    try {
+      owned = await createImageBitmap(source ?? bitmap);
+    } catch (cause) {
+      if (pending === job) {
+        pending = null;
+        job.reject(cause instanceof Error ? cause : new Error(String(cause)));
+      }
+      return;
+    }
+    // Cancelled or superseded while the decode was in flight.
+    if (pending !== job) {
+      owned.close();
+      return;
+    }
+    const request: AnalyzeRequest = { type: 'analyze', jobId, bitmap: owned, options };
+    instance.postMessage(request, [owned]);
+  })();
 
   return {
     result,
