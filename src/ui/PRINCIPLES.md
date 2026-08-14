@@ -15,9 +15,19 @@ Norman's six, as used here:
 | **Affordance** | Does it look like the thing it is — pressable, droppable, editable? |
 
 Everything below is implemented in `src/ui/**` and styled from
-`styles/tokens.css` only. Contrast for every pair shipped, in both themes, is
-measured in the header comment of that file (4.5:1 text, 3:1 large text and
-control boundaries).
+`styles/tokens.css` only.
+
+Contrast is **measured, not asserted here**. `test/contrast.test.ts` parses
+`styles/tokens.css` and `styles/app.css`, mounts this app, drives it through its
+states, and composites every paint outward through its real ancestors — every
+background, every wash, every group `opacity` — before measuring: 332 pairs, both
+themes, against 4.5:1 for text and 3:1 for boundaries and graphical indicators.
+It also fails if a colour token is never measured, or if a dimmed state is added
+without one, so its coverage cannot lapse quietly. Read the table with
+`CONTRAST_TABLE=1 npx vitest run --project node test/contrast.test.ts`. Any ratio
+quoted in this document is a quotation of that test's output, not a claim
+maintained by hand — the hand-maintained version of this table shipped six
+failing pairs.
 
 ---
 
@@ -76,7 +86,7 @@ export scale.
 | | |
 |---|---|
 | Visibility | A permanently mounted status line: stage name, percentage, and a coloured dot for idle / running / done / error. The *track* and Cancel appear only while a job runs — a bar that stays 100 % full all session after a 46 ms detection is the loudest thing on a screen where nothing is happening. The bar's accessible name is whatever is actually running (`job.stage` for a pipeline run, the job's own message for an export), never a hard-coded "Detection progress". |
-| Feedback | `role="status" aria-live="polite"` re-announces on each stage and ratio change (the pipeline promises a tick at least every 500 ms); the bar animates while running. Export ticks once per sprite measured, not once per time-slice. |
+| Feedback | `role="status" aria-live="polite"` re-announces on each stage and ratio change (the pipeline promises a tick at least every 500 ms); the bar animates while running. Export ticks once per sprite measured, not once per time-slice. The dot's pulse is bounded below: it used to fade to 0.35, which composited to 2.32:1 dark and 1.70:1 light — the only mark that says "a job is running" vanished for half of every second. It breathes between 0.7 and 1 now, measured at its dimmest frame. |
 | Constraints | Cancel is absent when there is no job: an affordance that can never fire is worse than none. When it is present it always fires — there is no longer a phase it cannot act on. Both the pipeline and `core/export/zip.exportArchive` take the same `CancelSignal` and check it between units of work (before each sprite, after the loop, either side of the DEFLATE pass), so *"Cancel is live throughout"* is now literally true rather than true-until-75 %. |
 | Recoverable | A cancelled export ends exactly where a cancelled detection ends: status idle, *"Cancelled — nothing was changed"*, no file downloaded, no sprite touched. Both read the same constant, because they mean the same thing and two wordings would imply two outcomes. Exporting again immediately afterwards is a normal run. |
 | Mapping | Progress bar fills left→right in proportion to `ratio`; Cancel sits inside the same bar as the progress it stops. |
@@ -116,7 +126,7 @@ export scale.
 | Constraints | No invalid state — always three choices. |
 | Mapping | Sits in the header of the panel whose backdrop it changes; the swatch *is* the surface. |
 | Consistency | One choice governs all three surfaces, so alpha never reads differently in two places. |
-| Affordance | Radio group semantics: arrow keys select, as users expect. |
+| Affordance | **A real radio group, to the W3C APG pattern**: the checked radio is the group's one tab stop (roving tabindex), ← ↑ move the choice back and → ↓ move it on, both wrapping, Home/End jump to the ends, and selection and focus move *together* — asserted in `test/dom/zoom.test.tsx`, which also holds every other `role="radiogroup"` in the app to the same contract. This line used to read "arrow keys select, as users expect" over markup with no key handler and three separate tab stops. That is the worst of the three options available: a screen reader reads out "1 of 3, use the arrow keys" because the role says so, and then the arrow keys do nothing. Announcing a pattern is a promise to implement it; the alternative was to drop to `<button aria-pressed>`, and that was rejected because three mutually exclusive choices *are* a radio group — the semantics were right and only the behaviour was missing. |
 
 ### Region editing surface (`panels/RegionEditor.tsx`)
 
@@ -217,6 +227,9 @@ export scale.
 | Sprite grid | `F2` | Edit the name in place (`Enter` commits, `Escape` reverts) |
 | Sprite grid | `[` / `]` | Previous / next alternative |
 | Sprite grid | `Delete` / `Backspace` | Delete the sprite |
+| Surface picker | `Tab` | Enter the group, at the checked option (one stop for all three) |
+| Surface picker | `← ↑` / `→ ↓` | Move the choice, wrapping; focus follows it |
+| Surface picker | `Home` / `End` | First / last surface |
 | Viewer | `Tab` / `Shift+Tab` | Cycle inside the dialog only |
 | Viewer | `← →` | Previous / next alternative |
 | Viewer | `Escape` | Close and return focus to the card |
@@ -229,7 +242,15 @@ export scale.
   file; raw numbers appear only for structural geometry (track widths, canvas
   boxes, z-index).
 - One focus ring — `--focus-ring-color/-width/-offset` — on everything
-  focusable, ≥3:1 against every surface it can appear on, in both themes.
+  focusable, ≥3:1 against every backdrop it can land on, in both themes. That
+  set is bigger than it looks and the test enumerates it: four UI surfaces, both
+  cells of the checker, and both preview extremes, because the region overlay is
+  a tab stop sitting on whichever surface the operator picked. Two of those
+  fight, and between them they *pin* the ring's luminance rather than leave it
+  to taste — white preview caps it, the lighter checker cell floors it, and the
+  window between is 0.033 wide. The dark ring was a near-white cyan at 1.40:1 on
+  `--preview-light`; it is now the same hue at the luminance that clears
+  everything (3.15:1 at the two ends, comfortable everywhere else).
 - **The rule, stated once: `--accent` is a *fill* on exactly one control, and
   that control is Export.** Everything else that wants attention gets the
   accent as a boundary and a label — that is what *Re-run detection* wears
@@ -243,9 +264,22 @@ export scale.
   stripped. Counted in the running app, dark and light: **one** element with an
   accent background when idle.
 - Interactive boundaries use `--border-strong` (≥3:1); `--border-subtle` is
-  only ever decoration between two surfaces.
-- The dimmed "not in export" card state stays above 4.5:1 after blending
-  (measured 5.99:1 dark, 4.84:1 light).
+  only ever decoration between two surfaces. The contrast test proves the second
+  half rather than trusting it: every selector it excuses as decorative is
+  checked against the rendered tree, and the suite fails if one of them lands on
+  something interactive. That is how the sprite card's *preview* — a button that
+  opens the viewer, wearing a 1.20:1 subtle edge — was found.
+- **Dimming is for pictures, not for words.** `opacity` makes a group, so it
+  takes the label, the boundary and the focus ring down with whatever it was
+  aimed at. Three states were doing exactly that: a card excluded from the
+  export (secondary text 3.92:1 dark / 2.86:1 light, its own edge 2.38 / 2.28),
+  the drop zone while a run is going (its *reason* at 2.98:1), and a blocked
+  generation panel (every label and the server's own explanation at 2.89:1). All
+  three now say "withdrawn" with a recessed plate and a dashed edge — the same
+  vocabulary as a disabled button — and fade only the artwork or the glyph.
+  Nothing that carries a word is dimmed below the anchor, and inactive controls
+  are held to 4.5:1 for their text even though WCAG 1.4.11 would excuse them:
+  a control that refuses to act must still be able to say why.
 - `--preview-*` tokens are a measuring surface for sprite alpha, never a text
   background — but "not text" is not "not measured". The checker's own two
   cells are held to **≥1.8:1** (shipped 1.81:1 dark, 1.80:1 light), because the
@@ -269,4 +303,22 @@ export scale.
 - Region chrome may not hide the artwork it describes: a two-tone stroke
   (`--region-stroke-dark` dashed over `--region-stroke-light`) reads over white
   sprites, black sprites and the checkerboard, and the index chip sits outside
-  the rect, on hover or focus only.
+  the rect, on hover or focus only. Three consequences the test forced, all of
+  them this rule taken seriously:
+  - **Every state keeps both tones.** When the border takes a state colour the
+    outline flips to the opposite tone, because accent on `--preview-light` is
+    1.76:1 and warn is 1.89:1 — a focused or marked region used to disappear on
+    the one surface a light sprite is judged against. The eight resize handles
+    wear the same pair; a pale fill with an accent edge measured 1.19:1 there.
+  - **No wash inside the rect.** The focused region's 10% accent fill was chrome
+    tinting the artwork underneath it, which this rule already forbade — and it
+    tinted the backdrop the focus ring lands on, which is what made a single
+    ring colour impossible to place at all.
+  - **The region being edited is never dimmed.** Stale chrome still has to say
+    where it is: at the old 0.45 both tones washed into the checker (2.74:1 dark,
+    2.05:1 light), and because `opacity` groups, the focus ring inside went with
+    them.
+  The contract the test holds all of this to is *at least one tone clears 3:1
+  against each preview surface* — the only honest promise a colour drawn over
+  artwork nobody here chose can make — and it refuses that rule for anything
+  that does not actually paint two tones.

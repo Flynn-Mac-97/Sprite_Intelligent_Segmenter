@@ -24,6 +24,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent,
 } from 'react';
 import type { SpriteData } from '../../core/contracts';
@@ -118,6 +119,7 @@ export function WorkspacePanel({
 }: WorkspacePanelProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const pickerRef = useRef<HTMLDivElement>(null);
   const panRef = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
   const hoverRef = useRef(false);
   const anchorRef = useRef<{ sourceX: number; sourceY: number; clientX: number; clientY: number } | null>(
@@ -294,6 +296,44 @@ export function WorkspacePanel({
     panRef.current = null;
   }
 
+  /**
+   * The APG radio-group key map, on the group rather than on each radio, so one
+   * handler owns the whole choice.
+   *
+   * Selection and focus move *together*: in a radio group the focused option is
+   * the chosen one, which is why arrows here change the preview surface rather
+   * than only walking between options. Both axes are bound because the group is
+   * a horizontal row that a screen-reader user may be driving with either.
+   * Arrows wrap; Home and End are a superset of the pattern, not part of it, and
+   * cost nothing.
+   */
+  const onPickerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+      const count = PREVIEW_SURFACES.length;
+      const current = PREVIEW_SURFACES.findIndex((option) => option.value === surface);
+      const step = (delta: number): number => (current + delta + count) % count;
+      let target: number | null = null;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') target = step(1);
+      else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') target = step(-1);
+      else if (event.key === 'Home') target = 0;
+      else if (event.key === 'End') target = count - 1;
+      if (target === null) return;
+
+      const next = PREVIEW_SURFACES[target];
+      if (!next) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onSurfaceChange(next.value);
+      // Focus follows the choice in the same tick. The node already exists —
+      // only its `tabIndex` changes on the next render — so this cannot land on
+      // an unmounted element.
+      pickerRef.current
+        ?.querySelector<HTMLElement>(`button[data-surface="${next.value}"]`)
+        ?.focus();
+    },
+    [surface, onSurfaceChange],
+  );
+
   const displayWidth = Math.max(1, Math.round(sourceWidth * scale));
   const displayHeight = Math.max(1, Math.round(sourceHeight * scale));
   const gridStep = scale >= GRID_MIN_ZOOM ? scale : null;
@@ -389,10 +429,23 @@ export function WorkspacePanel({
           <span className="surface-picker__label" id="surface-picker-label">
             Surface
           </span>
+          {/*
+            A real radio group, because it announces itself as one.
+            `role="radiogroup"` over three `role="radio"` children is a promise
+            to assistive technology — one stop in the tab order, arrows move the
+            choice — and it used to be three separate tab stops with no key
+            handler at all. Announcing semantics you have not implemented is
+            worse for a screen-reader user than plain buttons would have been:
+            they are told "1 of 3, use arrow keys", and the arrow keys do
+            nothing. The pattern is W3C APG's:
+            https://www.w3.org/WAI/ARIA/apg/patterns/radio/
+          */}
           <div
+            ref={pickerRef}
             className="surface-picker__options"
             role="radiogroup"
             aria-labelledby="surface-picker-label"
+            onKeyDown={onPickerKeyDown}
           >
             {PREVIEW_SURFACES.map((option) => (
               <button
@@ -402,6 +455,9 @@ export function WorkspacePanel({
                 role="radio"
                 aria-checked={surface === option.value}
                 data-surface={option.value}
+                // Roving tabindex: the checked radio is the group's single tab
+                // stop, so Tab walks *past* the group rather than through it.
+                tabIndex={surface === option.value ? 0 : -1}
                 onClick={() => onSurfaceChange(option.value)}
               >
                 <span

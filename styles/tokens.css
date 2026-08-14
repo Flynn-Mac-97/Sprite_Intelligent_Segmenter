@@ -10,81 +10,45 @@
  *     index.html, so nothing flashes.
  *
  * ── Contrast anchor (TARGET.md, SUGGESTION baseline) ───────────────────────
- *   4.5:1 body text · 3:1 large text and control boundaries · both themes.
+ *   4.5:1 body text · 3:1 large text, control boundaries and graphical
+ *   indicators · both themes.
  *
- * Measured with the WCAG 2.x relative-luminance formula. Every pair shipped
- * below, in both themes:
+ * **There is no contrast table in this file any more, deliberately.** There was
+ * one — 44 rows, typed by hand, arithmetic correct. It still shipped six
+ * failing pairs, because it listed one token against one flat surface at a time
+ * and every failure lived somewhere it had not thought to look: a colour
+ * composited through an `opacity`, and anything drawn on one of the three
+ * user-selectable preview surfaces. A hand table cannot go stale loudly.
  *
- *   DARK THEME                                                ratio   min
- *   text-primary   #E8ECF2 on surface-base    #0E1013        16.07   4.5  PASS
- *   text-primary   #E8ECF2 on surface-raised  #171A20        14.70   4.5  PASS
- *   text-primary   #E8ECF2 on surface-inset   #1E222A        13.44   4.5  PASS
- *   text-primary   #E8ECF2 on surface-sunken  #0A0C0F        16.52   4.5  PASS
- *   text-secondary #AEB8C7 on surface-base    #0E1013         9.51   4.5  PASS
- *   text-secondary #AEB8C7 on surface-raised  #171A20         8.70   4.5  PASS
- *   text-secondary #AEB8C7 on surface-inset   #1E222A         7.96   4.5  PASS
- *   accent         #57D9AE on surface-base    #0E1013        10.83   4.5  PASS
- *   accent         #57D9AE on surface-raised  #171A20         9.91   4.5  PASS
- *   accent         #57D9AE on surface-inset   #1E222A         9.06   4.5  PASS
- *   text-on-accent #08110D on accent          #57D9AE        10.89   4.5  PASS
- *   text-on-accent #08110D on accent-hover    #74E5C0        12.51   4.5  PASS
- *   success        #5FD68F on surface-raised  #171A20         9.54   4.5  PASS
- *   warn           #E9B44C on surface-raised  #171A20         9.21   4.5  PASS
- *   danger         #FF7A85 on surface-raised  #171A20         6.95   4.5  PASS
- *   danger         #FF7A85 on surface-base    #0E1013         7.60   4.5  PASS
- *   border-strong  #707C8F on surface-base    #0E1013         4.51   3    PASS
- *   border-strong  #707C8F on surface-raised  #171A20         4.12   3    PASS
- *   border-strong  #707C8F on surface-inset   #1E222A         3.77   3    PASS
- *   focus-ring     #8AE7FF on surface-base    #0E1013        13.57   3    PASS
- *   focus-ring     #8AE7FF on surface-raised  #171A20        12.41   3    PASS
- *   focus-ring     #8AE7FF on surface-inset   #1E222A        11.35   3    PASS
+ * The numbers now come from `test/contrast.test.ts`, which parses this file,
+ * mounts the real app, drives it through its states, and composites every paint
+ * outward through its real ancestors before measuring. To read the table:
  *
- *   LIGHT THEME                                               ratio   min
- *   text-primary   #12161B on surface-base    #E9EDF3        15.46   4.5  PASS
- *   text-primary   #12161B on surface-raised  #FFFFFF        18.16   4.5  PASS
- *   text-primary   #12161B on surface-inset   #F2F5F9        16.61   4.5  PASS
- *   text-primary   #12161B on surface-sunken  #DEE4EC        14.20   4.5  PASS
- *   text-secondary #4A5462 on surface-base    #E9EDF3         6.53   4.5  PASS
- *   text-secondary #4A5462 on surface-raised  #FFFFFF         7.68   4.5  PASS
- *   text-secondary #4A5462 on surface-inset   #F2F5F9         7.02   4.5  PASS
- *   accent         #0C7358 on surface-base    #E9EDF3         4.95   4.5  PASS
- *   accent         #0C7358 on surface-raised  #FFFFFF         5.82   4.5  PASS
- *   accent         #0C7358 on surface-inset   #F2F5F9         5.32   4.5  PASS
- *   text-on-accent #FFFFFF on accent          #0C7358         5.82   4.5  PASS
- *   text-on-accent #FFFFFF on accent-hover    #0A5F49         7.65   4.5  PASS
- *   success        #146B41 on surface-raised  #FFFFFF         6.54   4.5  PASS
- *   warn           #7A5200 on surface-raised  #FFFFFF         6.92   4.5  PASS
- *   danger         #B02A28 on surface-raised  #FFFFFF         6.55   4.5  PASS
- *   danger         #B02A28 on surface-base    #E9EDF3         5.57   4.5  PASS
- *   border-strong  #6E7A8B on surface-base    #E9EDF3         3.71   3    PASS
- *   border-strong  #6E7A8B on surface-raised  #FFFFFF         4.36   3    PASS
- *   border-strong  #6E7A8B on surface-inset   #F2F5F9         3.98   3    PASS
- *   focus-ring     #0B5FA5 on surface-base    #E9EDF3         5.59   3    PASS
- *   focus-ring     #0B5FA5 on surface-raised  #FFFFFF         6.57   3    PASS
- *   focus-ring     #0B5FA5 on surface-inset   #F2F5F9         6.01   3    PASS
+ *     CONTRAST_TABLE=1 npx vitest run --project node test/contrast.test.ts
  *
- * ── The transparency checker has its own anchor ────────────────────────────
- * The checker carries no text, so 4.5:1 does not apply — but it is not exempt
- * from measurement either. It exists to answer one question: *is this pixel
- * transparent, or is it background the remover missed?* At the 1.10:1 (dark)
- * and 1.19:1 (light) it used to ship, it read as a flat field and answered
- * nothing. Its anchor is the separation between its own two cells, and the
- * reference is Aseprite's default pair (~1.6–2:1):
+ * That test also fails if a colour token added below is never measured, or if a
+ * new dimmed state is added without one — so coverage cannot lapse silently.
  *
- *   CHECKER                                                   ratio   min
- *   checker-a      #3F434B on checker-b        #131720         1.81   1.8  PASS
- *   checker-a(lt)  #B0B6BF on checker-b(lt)    #EEF1F6         1.80   1.8  PASS
+ * Two values below are pinned by that measurement rather than chosen, and
+ * neither should be nudged without re-running it:
  *
- * The artboard outline is measured against the bed it sits on, not against the
- * checker inside it (`.canvas-scroll` is `--surface-sunken`):
- *
- *   border-strong  #707C8F on surface-sunken   #0A0C0F         4.63   3    PASS
- *   border-strong  #6E7A8B on surface-sunken   #DEE4EC         3.41   3    PASS
+ *   - `--focus-ring-color` (dark). The ring has to clear 3:1 against every
+ *     backdrop it can land on, and two of those fight each other: the white
+ *     preview surface caps its luminance at 0.300, and the lighter checker cell
+ *     floors it at 0.267. The shipped value sits in the middle of that 0.033
+ *     window at L = 0.283 — 3.15:1 against both. It is the same hue (193°) as
+ *     the near-white cyan it replaces, which measured 1.40:1 on white.
+ *   - `--preview-checker-a` / `-b`. The checker carries no text, so 4.5 and 3 do
+ *     not apply, but it is not exempt from measurement: it exists to answer
+ *     *is this pixel transparent, or background the remover missed?*, and at the
+ *     1.10:1 it once shipped it answered nothing. Its anchor is 1.8:1 between
+ *     its own two cells, against Aseprite's default pair at roughly 1.6–2:1.
  *
  * `--preview-dark` / `--preview-light` are absolute black and white by intent:
- * they are the two extremes a sprite is judged against, not a UI surface.
- * `--border-subtle` is decoration between two surfaces, not a control
- * boundary; every interactive boundary uses `--border-strong`.
+ * they are the two extremes a sprite is judged against, not UI surfaces, and
+ * they never carry text. `--border-subtle` is decoration between two surfaces,
+ * never a control boundary; every interactive boundary uses `--border-strong`,
+ * and the test fails if a `--border-subtle` edge lands on a control.
  */
 
 :root {
@@ -135,12 +99,13 @@
 
   /* ── Region editor overlay ────────────────────────────────────────────── */
   --region-line: #57d9ae;
-  --region-line-idle: #aeb8c7;
-  --region-fill: rgb(87 217 174 / 10%);
   --region-marked: #e9b44c;
   --region-handle: #e8ecf2;
   /* Two-tone region stroke: one light and one dark line, so an outline stays
-     legible over black pixels, white pixels or a checkerboard. */
+     legible over black pixels, white pixels or a checkerboard. Every piece of
+     region chrome carries both, and the contrast test holds it to "at least one
+     tone clears 3:1 against each preview surface" — the only contract a colour
+     drawn over someone else's artwork can honestly make. */
   --region-stroke-dark: rgb(8 12 18 / 85%);
   --region-stroke-light: rgb(240 244 250 / 85%);
   --grid-line: rgb(232 236 242 / 22%);
@@ -194,9 +159,21 @@
   --ease-out: cubic-bezier(0, 0, 0.2, 1);
 
   /* ── Focus ring — one ring for every focusable thing, both themes ─────── */
-  --focus-ring-color: #8ae7ff;
+  /* Luminance-pinned; see the header. The ring lands on four UI surfaces, both
+     checker cells and both preview extremes, and only a mid tone clears 3:1 on
+     all of them. */
+  --focus-ring-color: #079dc8;
   --focus-ring-width: 2px;
   --focus-ring-offset: 2px;
+
+  /* ── State ────────────────────────────────────────────────────────────── */
+  /* One dimming value for every inactive control, so "unavailable" reads the
+     same everywhere and is measured once. Their *text* still clears 4.5:1 after
+     compositing — a control that refuses to act has to say why, legibly. */
+  --opacity-disabled: 0.65;
+  /* Chrome describing pixels that predate the current options. The focused
+     region is deliberately excluded: the one you are editing is not dimmed. */
+  --opacity-stale: 0.7;
 
   /* ── Control metrics ──────────────────────────────────────────────────── */
   --control-height: 2rem;
@@ -242,14 +219,14 @@
   --shadow-lg: 0 24px 64px rgb(18 22 27 / 26%);
 
   --region-line: #0c7358;
-  --region-line-idle: #4a5462;
-  --region-fill: rgb(12 115 88 / 10%);
   --region-marked: #7a5200;
   --region-handle: #12161b;
   --region-stroke-dark: rgb(18 22 27 / 80%);
   --region-stroke-light: rgb(255 255 255 / 90%);
   --grid-line: rgb(18 22 27 / 22%);
 
+  /* Pinned the same way, from the other side: black preview floors it at
+     L 0.100, the light checker cell caps it at L 0.121. Shipped L 0.110. */
   --focus-ring-color: #0b5fa5;
 }
 

@@ -57,6 +57,14 @@ body {
   outline-offset: var(--focus-ring-offset);
 }
 
+/* Placeholders are text. Left to the UA they are drawn at its own opacity over
+   whichever field they sit in, which is a colour this token system never chose
+   and this project cannot measure. Naming it makes it both. */
+::placeholder {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
 kbd {
   font-family: var(--font-mono);
   font-size: var(--font-size-2xs);
@@ -280,6 +288,14 @@ kbd {
 .btn--primary:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
+}
+
+/* `.btn:active` swaps the fill for a recessed surface, and on the one accent-
+   filled control that turned `--text-on-accent` loose on `--surface-active`:
+   1.47:1 dark, 1.36:1 light — the export button was illegible for exactly as
+   long as it was held down. The press reads as the darker accent instead. */
+.btn--primary:active {
+  background: var(--accent-hover);
 }
 
 /* "This is the one to press now", without a second filled accent on screen.
@@ -539,7 +555,7 @@ kbd {
 
 .field__range:disabled {
   cursor: not-allowed;
-  opacity: 0.5;
+  opacity: var(--opacity-disabled);
 }
 
 .field__select,
@@ -566,7 +582,7 @@ kbd {
 
 .field__select:disabled,
 .field__text:disabled {
-  opacity: 0.55;
+  opacity: var(--opacity-disabled);
   cursor: not-allowed;
 }
 
@@ -620,8 +636,14 @@ kbd {
   transform: translateX(14px);
 }
 
-.switch[aria-disabled='true'] {
-  opacity: 0.55;
+/* Recessed and dashed, like every other withdrawn control here. Dimming the
+   whole switch took its thumb — the only visible mark of on/off — to 2.76:1,
+   and a toggle you cannot read the position of is worse than one you cannot
+   move. */
+.switch[aria-disabled='true'],
+.switch[aria-disabled='true']:hover {
+  background: var(--surface-base);
+  border-style: dashed;
   cursor: not-allowed;
 }
 
@@ -672,9 +694,13 @@ kbd {
   background: var(--danger);
 }
 
+/* The dot is the only thing on screen that says a job is running, so its
+   *dimmest* frame is the one that has to be legible. At the 0.35 this used to
+   start from it composited to 2.32:1 dark and 1.70:1 light against the bar
+   behind it — a state indicator that disappeared half of every second. */
 @keyframes pulse {
   from {
-    opacity: 0.35;
+    opacity: 0.7;
   }
   to {
     opacity: 1;
@@ -779,9 +805,23 @@ kbd {
   text-align: center;
 }
 
-.dropzone[aria-disabled='true'] {
+/* Withdrawn, not faded out.
+ *
+ * This used to be `opacity: 0.6` over the whole zone, which dimmed the one
+ * thing the operator has to be able to read — *why* it will not act ("An image
+ * is already being processed") — to 2.98:1 in light theme. The state is now
+ * carried by a recessed plate and a faded glyph, and the label and the reason
+ * stay at full contrast. Norman's constraint is only met if the reason is
+ * legible; a dimmed explanation is a withheld one. */
+.dropzone[aria-disabled='true'],
+.dropzone[aria-disabled='true']:hover {
   cursor: not-allowed;
-  opacity: 0.6;
+  background: var(--surface-base);
+  border-color: var(--border-strong);
+}
+
+.dropzone[aria-disabled='true'] .dropzone__icon {
+  opacity: 0.5;
 }
 
 /* ── Options ───────────────────────────────────────────────────────────── */
@@ -950,9 +990,16 @@ kbd {
   --preview-checker-size: var(--preview-checker-size-sm);
 }
 
-/* Pixels produced by options the user has since changed. */
-.canvas-frame[data-stale] .region {
-  opacity: 0.45;
+/* Pixels produced by options the user has since changed.
+ *
+ * Two constraints the old 0.45 broke. Dimmed chrome is still chrome: at 0.45
+ * both tones of a stale region washed into the checker (2.74:1 dark, 2.05:1
+ * light) and the region stopped saying where it was. And `opacity` makes a
+ * group, so it dimmed the focus ring on the region hit inside it too. The
+ * focused region is therefore never dimmed — the one you are editing is not the
+ * one to fade — and the rest dim only as far as the two-tone rule survives. */
+.canvas-frame[data-stale] .region:not([data-focused]) {
+  opacity: var(--opacity-stale);
 }
 
 .stale-flag {
@@ -1037,9 +1084,17 @@ kbd {
   touch-action: none;
 }
 
-/* Two strokes, not one: a dark dashed line over a light solid line survives
+/* Two strokes, not one: a dark line and a light line, so an outline survives
    white sprites, black sprites and the checkerboard alike, and neither one
-   fills the rect the artwork lives in. */
+   fills the rect the artwork lives in.
+ *
+ * The rule the contrast test holds this to is "at least one of the tones this
+ * state paints clears 3:1 against each preview surface" — the only honest
+ * contract for a colour drawn over artwork nobody here chose. Which means the
+ * *state* colours have to keep a companion: when the border becomes accent
+ * (focused) or warn (marked), the outline flips from the light tone to the dark
+ * one, because accent on `--preview-light` is 1.76:1 and the light tone on
+ * white is nothing at all. */
 .region {
   position: absolute;
   border: var(--border-width) dashed var(--region-stroke-dark);
@@ -1048,10 +1103,18 @@ kbd {
   background: transparent;
 }
 
+.region[data-focused],
+.region[data-marked],
+.region--draft {
+  outline-color: var(--region-stroke-dark);
+}
+
+/* No wash inside the rect. A 10% tint over the sprite is region chrome hiding
+   the artwork it describes, and it also tinted the backdrop the focus ring
+   lands on, which is what made a single-colour ring impossible to place. */
 .region[data-focused] {
   border-color: var(--region-line);
   border-style: solid;
-  background: var(--region-fill);
 }
 
 .region[data-marked] {
@@ -1068,7 +1131,7 @@ kbd {
 .region--draft {
   border-color: var(--region-line);
   border-style: dashed;
-  background: var(--region-fill);
+  border-width: var(--border-width-thick);
   pointer-events: none;
 }
 
@@ -1111,12 +1174,18 @@ kbd {
 /* Handles never grow past a third of the region: at a heavy zoom-out a fixed
    9 px grip is wider than the rect it belongs to and swallows the region's own
    hit area. */
+/* The handle is drawn over artwork too, so it wears the same two tones as the
+   region. A pale fill with an accent edge measured 1.19:1 on `--preview-light`
+   and 1.66:1 counting the edge — eight grips that vanished on exactly the
+   surface a light sprite is judged against. */
 .region__handle {
   position: absolute;
   inline-size: min(9px, 33%);
   block-size: min(9px, 33%);
   background: var(--region-handle);
-  border: var(--border-width) solid var(--region-line);
+  border: var(--border-width) solid var(--region-stroke-dark);
+  outline: var(--border-width) solid var(--region-stroke-light);
+  outline-offset: 0;
   border-radius: var(--radius-sm);
 }
 
@@ -1240,12 +1309,29 @@ kbd {
   border-color: var(--accent);
 }
 
+/* "Not in this export" — dim the picture, not the words.
+ *
+ * This was `opacity: 0.62` on the whole card, and it took everything down with
+ * it: the dimensions, the index and the `n/m` stepper to 3.92:1 dark and 2.86:1
+ * light, the card's own boundary to 2.38 / 2.28, and — because opacity makes a
+ * group — the focus ring and the rename field's accent edge along with them. A
+ * card excluded from the export is not a card you have stopped reading.
+ *
+ * So the state moves to the plate: recessed surface, dashed edge — the same
+ * vocabulary as a withdrawn button — and the *thumbnail* is what fades, because
+ * the thumbnail is the thing that is not being exported. Text, boundary and
+ * focus ring all stay at full strength. */
 .sprite-card:not([data-selected]) {
-  opacity: 0.62;
+  background: var(--surface-base);
+  border-style: dashed;
 }
 
-.sprite-card:not([data-selected]):hover {
-  opacity: 0.85;
+.sprite-card:not([data-selected]) .sprite-card__canvas {
+  opacity: 0.45;
+}
+
+.sprite-card:not([data-selected]):hover .sprite-card__canvas {
+  opacity: 0.8;
 }
 
 .sprite-card__index {
@@ -1267,6 +1353,10 @@ kbd {
   cursor: pointer;
 }
 
+/* A control, not a picture frame: this is the button that opens the viewer, so
+   its edge is `--border-strong` like every other control. On `--border-subtle`
+   it measured 1.20:1 against the card behind it — and `--border-subtle` is only
+   ever a divider between two surfaces. */
 .sprite-card__preview {
   display: flex;
   align-items: center;
@@ -1274,7 +1364,7 @@ kbd {
   inline-size: 100%;
   block-size: 112px;
   padding: var(--space-1);
-  border: var(--border-width) solid var(--border-subtle);
+  border: var(--border-width) solid var(--border-strong);
   border-radius: var(--radius-sm);
   cursor: zoom-in;
 }
@@ -1328,8 +1418,15 @@ kbd {
   line-height: 1;
 }
 
+/* Same vocabulary as `.btn[aria-disabled]`, and for the same reason: an
+   `opacity: 0.5` here put the glyph at 2.03:1 in light theme. A withdrawn
+   affordance recedes by losing its fill and its edge weight, not by fading the
+   only mark that says which way it steps. */
 .stepper__btn[aria-disabled='true'] {
-  opacity: 0.5;
+  background: transparent;
+  border-color: var(--border-subtle);
+  border-style: dashed;
+  color: var(--text-secondary);
   cursor: not-allowed;
 }
 
@@ -1348,11 +1445,15 @@ kbd {
   gap: var(--space-3);
 }
 
-.generation[data-blocked='true'] .generation__grid,
-.generation[data-blocked='true'] .generation__refs,
-.generation[data-blocked='true'] .generation__prompt {
-  opacity: 0.6;
-}
+/* There is no blanket dim here any more.
+ *
+ * Every control in this panel already takes `disabledReason` when the service
+ * is unavailable, so it already reads as withdrawn *and* prints why, and the
+ * panel already carries a `notice--warn` naming the server's own reason. The
+ * extra `opacity: 0.6` on top bought nothing and cost the labels, the values,
+ * the prompt and the reason itself: 2.89:1 in light theme, on the one panel
+ * whose entire job at that moment is to explain itself. Dimming a message is
+ * not the same as disabling a control. */
 
 .generation__refs,
 .generation__prompt,
