@@ -476,6 +476,37 @@ trace, and detection contributed no `longtask` at all. In order of payoff:
    band is what produced the 50–67 ms tasks; the check needs to bound the work it
    is about to start, not the work it has already done.
 
+## Never let an export reach the disk
+
+The runs above wrote real ZIP files into the operator's Downloads folder. That
+only worked because this Chrome profile has *Ask where to save each file*
+turned off. With it on, the export opens a native save dialog, which blocks the
+tab, cannot be seen or dismissed by the extension, and turns a passing run into
+a hang or a false result.
+
+Do not depend on a browser setting. Intercept the download before it happens and
+assert on the bytes instead — the Blob is the thing worth checking anyway:
+
+```js
+window.__downloads = [];
+const realCreate = URL.createObjectURL;
+URL.createObjectURL = (blob) => {
+  window.__downloads.push({ size: blob.size, type: blob.type });
+  return realCreate.call(URL, blob);
+};
+const realClick = HTMLAnchorElement.prototype.click;
+HTMLAnchorElement.prototype.click = function () {
+  if (this.download) return;          // swallow the save, keep everything else
+  return realClick.call(this);
+};
+```
+
+Then assert against `window.__downloads`: one entry, `application/zip`, and a
+plausible size. Restore both functions when finished. Every timing number in
+this document remains valid under the stub, because the cost is in measuring,
+cropping, encoding and compressing — all of which still run. Only the final
+handoff to the browser's download manager is suppressed.
+
 ## Limitations, stated so they are not discovered later
 
 - **Dev build.** Measured against the Vite dev server with `StrictMode` on, so
