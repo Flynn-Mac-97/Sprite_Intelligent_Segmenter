@@ -19,6 +19,5 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["src", "test", "vite.config.ts"],
-  "exclude": ["src/app.ts", "src/main.ts", "src/exporter.ts", "src/processors", "src/types.ts"]
+  "include": ["src", "test", "vite.config.ts"]
 }

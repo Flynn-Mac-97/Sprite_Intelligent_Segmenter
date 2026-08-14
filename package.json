@@ -11,8 +11,6 @@
     "preview:local": "node --use-env-proxy server/preview-server.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:bg": "node server/bg-remover-test.mjs",
-    "test:scale": "node server/scaler-test.mjs",
     "build": "tsc && vite build",
     "build:pages": "tsc && vite build --base=/Sprite_Intelligent_Segmenter/",
     "preview": "vite preview"

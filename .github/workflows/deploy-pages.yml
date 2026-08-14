@@ -33,11 +33,14 @@ jobs:
       - name: Type check
         run: npm exec tsc -- --noEmit
 
+      # `npm test` is the whole gate. The two node scripts that used to run here
+      # (test:bg, test:scale) loaded the pre-migration `src/processors/` tree,
+      # not the live `src/core/processors/` one, so they certified code the app
+      # no longer ran — including a per-channel-median background sampler whose
+      # defect was already fixed in the live tree. Every assertion they made is
+      # made against the live implementation in `test/pipeline.test.ts`.
       - name: Run tests
-        run: |
-          npm test
-          npm run test:bg
-          npm run test:scale
+        run: npm test
 
       - name: Build GitHub Pages site
         run: npm run build:pages
