@@ -3,3 +3,6 @@ dist/
 node_modules/
 *.log
 .data/
+
+# Generated trace fixtures (see test/browser/longtask-trace.md step 0)
+test/browser/*.png
